@@ -9,7 +9,16 @@ from tqdm import tqdm
 
 RAW_DIR = r"D:\USER2\backups\BraTS2023_raw"
 OUT_DIR = r"C:\USER2\datasets\BraTS2023_proc"
-MOD_SUFFIXES = ["_brain_t1.nii", "_brain_t1ce.nii", "_brain_t2.nii", "_brain_flair.nii"]
+
+MOD_ORDER = ["t1", "t1c", "t2", "flair"]
+MOD_ALIASES = {
+    "t1": ("-t1n.nii", "-t1n.nii.gz", "_brain_t1.nii", "_brain_t1.nii.gz"),
+    "t1c": ("-t1c.nii", "-t1c.nii.gz", "_brain_t1ce.nii", "_brain_t1ce.nii.gz"),
+    "t2": ("-t2w.nii", "-t2w.nii.gz", "_brain_t2.nii", "_brain_t2.nii.gz"),
+    "flair": ("-t2f.nii", "-t2f.nii.gz", "_brain_flair.nii", "_brain_flair.nii.gz"),
+}
+SEG_ALIASES = ("-seg.nii", "-seg.nii.gz", "_seg.nii", "_seg.nii.gz")
+
 MIN_SHAPE = (96, 96, 96)
 NUM_WORKERS = 16          # i7-12700K (20 threads, 32GB RAM) -> ~3.2GB peak RAM
 USE_COMPRESSION = False   # False = 3-4x faster (~38GB SSD); True = slower (~14GB SSD)
@@ -86,7 +95,7 @@ def process_case(task: tuple[str, list[str], str]):
 
 
 def index_dataset(raw_dir: str):
-    """Single-pass os.walk over HDD to map each BraTS-GLI ID to its 5 exact NIfTI files."""
+    """Single-pass os.walk over HDD supporting both BraTS (-t1n) and (_brain_t1) filenames."""
     case_map = defaultdict(dict)
     for root, _, files in os.walk(raw_dir):
         if not files:
@@ -98,19 +107,19 @@ def index_dataset(raw_dir: str):
         case_id = gli_parts[-1]
 
         for fname in files:
-            if fname.endswith("-seg.nii"):
+            if fname.endswith(SEG_ALIASES):
                 case_map[case_id]["seg"] = os.path.join(root, fname)
-            else:
-                for suffix in MOD_SUFFIXES:
-                    if fname.endswith(suffix):
-                        case_map[case_id][suffix] = os.path.join(root, fname)
-                        break
+                continue
+            for mod_key, suffixes in MOD_ALIASES.items():
+                if fname.endswith(suffixes):
+                    case_map[case_id][mod_key] = os.path.join(root, fname)
+                    break
 
     tasks = []
     for cid in sorted(case_map.keys()):
         entry = case_map[cid]
-        if "seg" in entry and all(s in entry for s in MOD_SUFFIXES):
-            mod_paths = [entry[s] for s in MOD_SUFFIXES]
+        if "seg" in entry and all(k in entry for k in MOD_ORDER):
+            mod_paths = [entry[k] for k in MOD_ORDER]
             tasks.append((cid, mod_paths, entry["seg"]))
     return tasks
 
