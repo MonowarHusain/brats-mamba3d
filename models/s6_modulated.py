@@ -2,13 +2,10 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 
 def compute_modality_context(x: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    """
-    Builds a 5-channel spatial modality context map:
-    [cross-modality variance across surviving MRI sequences, v_t1, v_t1c, v_t2, v_flair].
-    """
     B, _, D, H, W = x.shape
     v_exp = v[:, :, None, None, None]
     x_masked = x * v_exp
@@ -21,11 +18,6 @@ def compute_modality_context(x: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
 
 
 class ModalityConditionedS6Block3D(nn.Module):
-    """
-    Spatially-Adaptive Modality-Conditioned 3D Selective State Space Block
-    using an exact log-depth parallel associative scan (O(log L) GPU steps).
-    """
-
     def __init__(self, dim: int, d_state: int = 8, expand: int = 1):
         super().__init__()
         self.dim = dim
@@ -72,19 +64,18 @@ class ModalityConditionedS6Block3D(nn.Module):
     def _scan_1d_parallel(
         self, seq: torch.Tensor, d_mod: torch.Tensor, b_mod: torch.Tensor
     ) -> torch.Tensor:
-        """Exact parallel prefix scan for h_t = a_t * h_{t-1} + b_t in O(log L) steps."""
         M, L, C = seq.shape
         dt = F.softplus(self.dt_proj(seq) + d_mod).clamp(1e-4, 1.0)
         B_base = self.B_proj(seq)
         C_base = self.C_proj(seq)
         b_gate = 1.0 + torch.tanh(b_mod)
 
-        A = -torch.exp(self.A_log.float())  # (C, N)
-        dt_f = dt.float().unsqueeze(-1)     # (M, L, C, 1)
+        A = -torch.exp(self.A_log.float())
+        dt_f = dt.float().unsqueeze(-1)
         u_f = (seq * b_gate).float().unsqueeze(-1)
 
-        a = torch.exp(dt_f * A.view(1, 1, C, self.d_state))            # (M, L, C, N)
-        b = dt_f * B_base.float().unsqueeze(2) * u_f                   # (M, L, C, N)
+        a = torch.exp(dt_f * A.view(1, 1, C, self.d_state))
+        b = dt_f * B_base.float().unsqueeze(2) * u_f
 
         step = 1
         while step < L:
@@ -119,7 +110,6 @@ class ModalityConditionedS6Block3D(nn.Module):
         d_flat = d_p.view(M, L, C)
         b_flat = b_p.view(M, L, C)
 
-        # Batch forward and backward scans together into a single GPU call
         u_both = torch.cat([u_flat, torch.flip(u_flat, dims=[1])], dim=0)
         d_both = torch.cat([d_flat, torch.flip(d_flat, dims=[1])], dim=0)
         b_both = torch.cat([b_flat, torch.flip(b_flat, dims=[1])], dim=0)
@@ -130,6 +120,14 @@ class ModalityConditionedS6Block3D(nn.Module):
 
         return (y_fwd + y_bwd).view(s0, s1, s2, L, C).permute(*inv_perm).contiguous()
 
+    def _tri_axial_scan(
+        self, u: torch.Tensor, d_mod: torch.Tensor, b_mod: torch.Tensor
+    ) -> torch.Tensor:
+        y_d = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=2)
+        y_h = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=3)
+        y_w = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=4)
+        return (y_d + y_h + y_w) / 3.0
+
     def forward(self, x: torch.Tensor, mod_ctx: torch.Tensor) -> torch.Tensor:
         residual = x
         h = self.norm(x)
@@ -138,9 +136,10 @@ class ModalityConditionedS6Block3D(nn.Module):
 
         d_mod, b_mod = self.mod_net(mod_ctx).chunk(2, dim=1)
 
-        y_d = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=2)
-        y_h = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=3)
-        y_w = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=4)
+        if torch.is_grad_enabled() and u.requires_grad:
+            y_scan = checkpoint(self._tri_axial_scan, u, d_mod, b_mod, use_reentrant=False)
+        else:
+            y_scan = self._tri_axial_scan(u, d_mod, b_mod)
 
-        y = ((y_d + y_h + y_w) / 3.0) * self.act(z)
+        y = y_scan * self.act(z)
         return residual + self.out_proj(y)
