@@ -45,9 +45,17 @@ def crop_and_pad(imgs: np.ndarray, seg: np.ndarray, margin: int = 4):
     return imgs, seg
 
 
+def get_patient_root(seg_path: str, case_id: str) -> str:
+    """Climbs from seg_path up to the BraTS-GLI-XXXXX-XXX patient folder."""
+    curr = os.path.dirname(seg_path)
+    while os.path.basename(curr) != case_id and os.path.dirname(curr) != curr:
+        curr = os.path.dirname(curr)
+    return curr
+
+
 def process_case(task: tuple[str, str]):
     case_id, seg_path = task
-    case_dir = os.path.dirname(seg_path)
+    patient_dir = get_patient_root(seg_path, case_id)
     out_path = os.path.join(OUT_DIR, f"{case_id}.npz")
     if os.path.exists(out_path):
         return case_id, True
@@ -55,16 +63,18 @@ def process_case(task: tuple[str, str]):
     try:
         vols = []
         for suffix in MOD_SUFFIXES:
-            matches = glob.glob(os.path.join(case_dir, f"*{suffix}"))
+            matches = [
+                p for p in glob.glob(os.path.join(patient_dir, "**", f"*{suffix}"), recursive=True)
+                if os.path.isfile(p)
+            ]
             if len(matches) != 1:
-                raise FileNotFoundError(f"Expected 1 file for *{suffix}, found {len(matches)}")
+                raise FileNotFoundError(f"Expected 1 file for *{suffix} in {patient_dir}, found {len(matches)}")
             arr = nib.load(matches[0]).get_fdata(dtype=np.float32)
             vols.append(arr)
         imgs = np.stack(vols, axis=0)  # (4, D, H, W) in [T1, T1ce, T2, FLAIR] order
 
         seg = np.asarray(nib.load(seg_path).dataobj, dtype=np.uint8)
-        # Ensure strict BraTS 2023 label convention: {0: BG, 1: NCR, 2: SNFH, 3: ET}
-        seg[seg == 4] = 3
+        seg[seg == 4] = 3  # Enforce BraTS 2023 labels: {0: BG, 1: NCR, 2: SNFH, 3: ET}
 
         imgs, seg = crop_and_pad(imgs, seg, margin=4)
 
@@ -92,14 +102,15 @@ def process_case(task: tuple[str, str]):
 
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
-    seg_files = sorted(glob.glob(os.path.join(RAW_DIR, "**", "*-seg.nii"), recursive=True))
+    seg_files = sorted(
+        p for p in glob.glob(os.path.join(RAW_DIR, "**", "*-seg.nii"), recursive=True)
+        if os.path.isfile(p)
+    )
 
-    # Deduplicate by case_id (e.g., BraTS-GLI-00000-000)
     seen = set()
     tasks = []
     for sp in seg_files:
-        fname = os.path.basename(sp)
-        case_id = fname.replace("-seg.nii", "")
+        case_id = os.path.basename(sp).replace("-seg.nii", "")
         if case_id not in seen:
             seen.add(case_id)
             tasks.append((case_id, sp))
