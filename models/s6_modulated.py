@@ -114,19 +114,33 @@ class ModalityConditionedS6Block3D(nn.Module):
         d_both = torch.cat([d_flat, torch.flip(d_flat, dims=[1])], dim=0)
         b_both = torch.cat([b_flat, torch.flip(b_flat, dims=[1])], dim=0)
 
-        y_both = self._scan_1d_parallel(u_both, d_both, b_both)
+        chunk_size = 1024
+        if u_both.shape[0] <= chunk_size:
+            if torch.is_grad_enabled() and u_both.requires_grad:
+                y_both = checkpoint(
+                    self._scan_1d_parallel, u_both, d_both, b_both, use_reentrant=False
+                )
+            else:
+                y_both = self._scan_1d_parallel(u_both, d_both, b_both)
+        else:
+            chunks = []
+            for i in range(0, u_both.shape[0], chunk_size):
+                uc = u_both[i : i + chunk_size]
+                dc = d_both[i : i + chunk_size]
+                bc = b_both[i : i + chunk_size]
+                if torch.is_grad_enabled() and uc.requires_grad:
+                    yc = checkpoint(
+                        self._scan_1d_parallel, uc, dc, bc, use_reentrant=False
+                    )
+                else:
+                    yc = self._scan_1d_parallel(uc, dc, bc)
+                chunks.append(yc)
+            y_both = torch.cat(chunks, dim=0)
+
         y_fwd, y_bwd_rev = y_both.chunk(2, dim=0)
         y_bwd = torch.flip(y_bwd_rev, dims=[1])
 
         return (y_fwd + y_bwd).view(s0, s1, s2, L, C).permute(*inv_perm).contiguous()
-
-    def _tri_axial_scan(
-        self, u: torch.Tensor, d_mod: torch.Tensor, b_mod: torch.Tensor
-    ) -> torch.Tensor:
-        y_d = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=2)
-        y_h = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=3)
-        y_w = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=4)
-        return (y_d + y_h + y_w) / 3.0
 
     def forward(self, x: torch.Tensor, mod_ctx: torch.Tensor) -> torch.Tensor:
         residual = x
@@ -136,10 +150,9 @@ class ModalityConditionedS6Block3D(nn.Module):
 
         d_mod, b_mod = self.mod_net(mod_ctx).chunk(2, dim=1)
 
-        if torch.is_grad_enabled() and u.requires_grad:
-            y_scan = checkpoint(self._tri_axial_scan, u, d_mod, b_mod, use_reentrant=False)
-        else:
-            y_scan = self._tri_axial_scan(u, d_mod, b_mod)
+        y_d = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=2)
+        y_h = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=3)
+        y_w = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=4)
 
-        y = y_scan * self.act(z)
+        y = ((y_d + y_h + y_w) / 3.0) * self.act(z)
         return residual + self.out_proj(y)
