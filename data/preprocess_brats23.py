@@ -1,7 +1,7 @@
 import os
 import json
-import glob
 import random
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import nibabel as nib
@@ -11,6 +11,8 @@ RAW_DIR = r"D:\USER2\backups\BraTS2023_raw"
 OUT_DIR = r"C:\USER2\datasets\BraTS2023_proc"
 MOD_SUFFIXES = ["_brain_t1.nii", "_brain_t1ce.nii", "_brain_t2.nii", "_brain_flair.nii"]
 MIN_SHAPE = (96, 96, 96)
+NUM_WORKERS = 16          # i7-12700K (20 threads, 32GB RAM) -> ~3.2GB peak RAM
+USE_COMPRESSION = False   # False = 3-4x faster (~38GB SSD); True = slower (~14GB SSD)
 
 
 def crop_and_pad(imgs: np.ndarray, seg: np.ndarray, margin: int = 4):
@@ -45,32 +47,14 @@ def crop_and_pad(imgs: np.ndarray, seg: np.ndarray, margin: int = 4):
     return imgs, seg
 
 
-def get_patient_root(seg_path: str, case_id: str) -> str:
-    """Climbs from seg_path up to the BraTS-GLI-XXXXX-XXX patient folder."""
-    curr = os.path.dirname(seg_path)
-    while os.path.basename(curr) != case_id and os.path.dirname(curr) != curr:
-        curr = os.path.dirname(curr)
-    return curr
-
-
-def process_case(task: tuple[str, str]):
-    case_id, seg_path = task
-    patient_dir = get_patient_root(seg_path, case_id)
+def process_case(task: tuple[str, list[str], str]):
+    case_id, mod_paths, seg_path = task
     out_path = os.path.join(OUT_DIR, f"{case_id}.npz")
     if os.path.exists(out_path):
         return case_id, True
 
     try:
-        vols = []
-        for suffix in MOD_SUFFIXES:
-            matches = [
-                p for p in glob.glob(os.path.join(patient_dir, "**", f"*{suffix}"), recursive=True)
-                if os.path.isfile(p)
-            ]
-            if len(matches) != 1:
-                raise FileNotFoundError(f"Expected 1 file for *{suffix} in {patient_dir}, found {len(matches)}")
-            arr = nib.load(matches[0]).get_fdata(dtype=np.float32)
-            vols.append(arr)
+        vols = [nib.load(p).get_fdata(dtype=np.float32) for p in mod_paths]
         imgs = np.stack(vols, axis=0)  # (4, D, H, W) in [T1, T1ce, T2, FLAIR] order
 
         seg = np.asarray(nib.load(seg_path).dataobj, dtype=np.uint8)
@@ -90,7 +74,8 @@ def process_case(task: tuple[str, str]):
             mod_data[~nonzero_mask] = 0.0
             imgs[c] = mod_data
 
-        np.savez_compressed(
+        save_fn = np.savez_compressed if USE_COMPRESSION else np.savez
+        save_fn(
             out_path,
             image=imgs.astype(np.float16),
             label=seg.astype(np.uint8),
@@ -100,29 +85,48 @@ def process_case(task: tuple[str, str]):
         return f"{case_id} ({e})", False
 
 
+def index_dataset(raw_dir: str):
+    """Single-pass os.walk over HDD to map each BraTS-GLI ID to its 5 exact NIfTI files."""
+    case_map = defaultdict(dict)
+    for root, _, files in os.walk(raw_dir):
+        if not files:
+            continue
+        parts = os.path.normpath(root).split(os.sep)
+        gli_parts = [p for p in parts if p.startswith("BraTS-GLI-")]
+        if not gli_parts:
+            continue
+        case_id = gli_parts[-1]
+
+        for fname in files:
+            if fname.endswith("-seg.nii"):
+                case_map[case_id]["seg"] = os.path.join(root, fname)
+            else:
+                for suffix in MOD_SUFFIXES:
+                    if fname.endswith(suffix):
+                        case_map[case_id][suffix] = os.path.join(root, fname)
+                        break
+
+    tasks = []
+    for cid in sorted(case_map.keys()):
+        entry = case_map[cid]
+        if "seg" in entry and all(s in entry for s in MOD_SUFFIXES):
+            mod_paths = [entry[s] for s in MOD_SUFFIXES]
+            tasks.append((cid, mod_paths, entry["seg"]))
+    return tasks
+
+
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
-    seg_files = sorted(
-        p for p in glob.glob(os.path.join(RAW_DIR, "**", "*-seg.nii"), recursive=True)
-        if os.path.isfile(p)
-    )
-
-    seen = set()
-    tasks = []
-    for sp in seg_files:
-        case_id = os.path.basename(sp).replace("-seg.nii", "")
-        if case_id not in seen:
-            seen.add(case_id)
-            tasks.append((case_id, sp))
-
-    print(f"Found {len(tasks)} unique labeled BraTS 2023 cases.")
+    print("Indexing BraTS 2023 files in a single pass...")
+    tasks = index_dataset(RAW_DIR)
+    print(f"Found {len(tasks)} complete labeled BraTS 2023 cases. Launching {NUM_WORKERS} workers...")
     if not tasks:
         return
 
     success_ids = []
     failed = []
-    with ProcessPoolExecutor(max_workers=8) as ex:
-        for cid, ok in tqdm(ex.map(process_case, tasks), total=len(tasks)):
+    with ProcessPoolExecutor(max_workers=NUM_WORKERS) as ex:
+        for cid, ok in tqdm(ex.map(process_case, tasks, chunksize=4), total=len(tasks)):
             if ok:
                 success_ids.append(cid)
             else:
