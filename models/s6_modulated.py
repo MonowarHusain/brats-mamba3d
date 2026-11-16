@@ -6,15 +6,19 @@ from torch.utils.checkpoint import checkpoint
 
 
 def compute_modality_context(x: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    B, _, D, H, W = x.shape
-    v_exp = v[:, :, None, None, None]
-    x_masked = x * v_exp
-    avail_count = v.sum(dim=1, keepdim=True)[:, :, None, None, None].clamp(min=1.0)
+    orig_dtype = x.dtype
+    x_f = x.float()
+    v_f = v.float()
+    B, _, D, H, W = x_f.shape
+    v_exp = v_f[:, :, None, None, None]
+    x_masked = x_f * v_exp
+    avail_count = v_f.sum(dim=1, keepdim=True)[:, :, None, None, None].clamp(min=1.0)
 
     mean_avail = x_masked.sum(dim=1, keepdim=True) / avail_count
-    var_avail = (((x - mean_avail) ** 2) * v_exp).sum(dim=1, keepdim=True) / avail_count
+    var_avail = (((x_f - mean_avail) ** 2) * v_exp).sum(dim=1, keepdim=True) / avail_count
+    var_avail = var_avail.clamp(max=100.0)
     v_spatial = v_exp.expand(B, 4, D, H, W)
-    return torch.cat([var_avail, v_spatial], dim=1)
+    return torch.cat([var_avail, v_spatial], dim=1).to(orig_dtype)
 
 
 class ModalityConditionedS6Block3D(nn.Module):
@@ -157,5 +161,6 @@ class ModalityConditionedS6Block3D(nn.Module):
         y_h = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=3)
         y_w = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=4)
 
-        y = ((y_d + y_h + y_w) / 3.0) * self.act(z)
+        y_mean = (y_d.float() + y_h.float() + y_w.float()) / 3.0
+        y = (y_mean * F.silu(z.float())).to(x.dtype)
         return residual + self.out_proj(y)

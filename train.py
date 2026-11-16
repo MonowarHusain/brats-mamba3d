@@ -45,7 +45,7 @@ def sliding_window_predict(
         for y0 in y_starts:
             for x0 in x_starts:
                 patch = image[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw]
-                with torch.amp.autocast("cuda"):
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                     logits, et_logit = model(patch, v)
                     probs = torch.sigmoid(logits)
                     et_p = torch.sigmoid(et_logit).item()
@@ -115,11 +115,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--proc_dir", type=str, default=r"C:\USER2\datasets\BraTS2023_proc")
     parser.add_argument("--save_dir", type=str, default="checkpoints/mcmamba3d_base")
-    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--epochs", type=int, default=45)
     parser.add_argument("--accum_steps", type=int, default=4)
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--val_every", type=int, default=5)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--resume_best", action="store_true")
     args = parser.parse_args()
 
     os.makedirs(args.save_dir, exist_ok=True)
@@ -141,29 +142,37 @@ def main():
     model = MCMamba3D(in_channels=4, base_ch=24, d_state=8).to(device)
     criterion = AnatomyCoupledTopologyLoss(w_inc=0.25, w_grad=0.15, w_et_aux=0.10)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
-    scaler = torch.amp.GradScaler("cuda")
-
-    def lr_lambda(epoch: int):
-        warmup = 5
-        if epoch < warmup:
-            return float(epoch + 1) / warmup
-        progress = (epoch - warmup) / max(1, args.epochs - warmup)
-        return max(0.01, 0.5 * (1.0 + math.cos(math.pi * progress)))
-
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
     start_epoch = 1
     best_score = 0.0
     last_ckpt = os.path.join(args.save_dir, "last_model.pt")
-    if args.resume and os.path.exists(last_ckpt):
-        ckpt = torch.load(last_ckpt, map_location=device)
+    best_ckpt = os.path.join(args.save_dir, "best_model.pt")
+
+    if args.resume_best and os.path.exists(best_ckpt):
+        ckpt = torch.load(best_ckpt, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model"])
-        optimizer.load_state_dict(ckpt["optimizer"])
         start_epoch = ckpt["epoch"] + 1
         best_score = ckpt.get("best_score", 0.0)
-        for _ in range(ckpt["epoch"]):
-            scheduler.step()
-        print(f"Resumed from epoch {ckpt['epoch']} (Best Combo Score: {best_score*100:.2f}%)")
+        print(f"Resumed weights from best_model.pt at epoch {ckpt['epoch']} (Best Combo Score: {best_score*100:.2f}%)")
+    elif args.resume and os.path.exists(last_ckpt):
+        ckpt = torch.load(last_ckpt, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt["model"])
+        if "optimizer" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer"])
+        start_epoch = ckpt["epoch"] + 1
+        best_score = ckpt.get("best_score", 0.0)
+        print(f"Resumed from last_model.pt at epoch {ckpt['epoch']} (Best Combo Score: {best_score*100:.2f}%)")
+
+    total_rem = max(1, args.epochs - start_epoch + 1)
+
+    def lr_lambda(step_idx: int):
+        warmup = 2 if start_epoch > 1 else 5
+        if step_idx < warmup:
+            return float(step_idx + 1) / warmup
+        progress = (step_idx - warmup) / max(1, total_rem - warmup)
+        return max(0.01, 0.5 * (1.0 + math.cos(math.pi * progress)))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
     eval_masks = [
         [1, 1, 1, 1],  # Full 4 modalities
@@ -179,6 +188,8 @@ def main():
     for epoch in range(start_epoch, args.epochs + 1):
         model.train()
         running_loss = 0.0
+        valid_steps = 0
+        micro_accum = 0
         optimizer.zero_grad(set_to_none=True)
         t0 = time.time()
 
@@ -188,26 +199,33 @@ def main():
             lbl = batch["label"].to(device, non_blocking=True)
             v = batch["v"].to(device, non_blocking=True)
 
-            with torch.amp.autocast("cuda"):
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                 seg_logits, et_logit = model(img, v)
-                loss, _ = criterion(seg_logits, et_logit, lbl, img, v)
-                loss_scaled = loss / args.accum_steps
+                loss, _ = criterion(seg_logits.float(), et_logit.float(), lbl, img, v)
 
-            scaler.scale(loss_scaled).backward()
-            running_loss += loss.item()
-
-            if step % args.accum_steps == 0 or step == len(train_loader):
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
-                scaler.step(optimizer)
-                scaler.update()
+            if not torch.isfinite(loss):
                 optimizer.zero_grad(set_to_none=True)
+                micro_accum = 0
+                continue
 
-            if step % 25 == 0:
-                pbar.set_postfix(loss=f"{running_loss / step:.4f}")
+            loss_scaled = loss / args.accum_steps
+            loss_scaled.backward()
+            running_loss += loss.item()
+            valid_steps += 1
+            micro_accum += 1
+
+            if micro_accum == args.accum_steps or step == len(train_loader):
+                grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                if torch.isfinite(grad_norm):
+                    optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
+                micro_accum = 0
+
+            if step % 25 == 0 and valid_steps > 0:
+                pbar.set_postfix(loss=f"{running_loss / valid_steps:.4f}")
 
         scheduler.step()
-        avg_loss = running_loss / len(train_loader)
+        avg_loss = running_loss / max(1, valid_steps)
         elapsed = time.time() - t0
         print(f"Epoch {epoch:03d}/{args.epochs:03d} | Train Loss: {avg_loss:.4f} | Time: {elapsed:.1f}s")
 
@@ -238,7 +256,7 @@ def main():
                 best_score = combo_score
                 torch.save(
                     {"epoch": epoch, "model": model.state_dict(), "best_score": best_score, "val_res": val_res},
-                    os.path.join(args.save_dir, "best_model.pt"),
+                    best_ckpt,
                 )
                 print(f"   -> Saved new best_model.pt (Combo Score: {best_score*100:.2f}%)")
 
