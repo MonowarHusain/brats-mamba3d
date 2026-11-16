@@ -114,9 +114,12 @@ class ModalityConditionedS6Block3D(nn.Module):
         d_both = torch.cat([d_flat, torch.flip(d_flat, dims=[1])], dim=0)
         b_both = torch.cat([b_flat, torch.flip(b_flat, dims=[1])], dim=0)
 
-        chunk_size = 1024
+        high_res = (D * H * W) >= (32 ** 3)
+        use_ckpt = torch.is_grad_enabled() and u_both.requires_grad and high_res
+        chunk_size = 1024 if high_res else 2048
+
         if u_both.shape[0] <= chunk_size:
-            if torch.is_grad_enabled() and u_both.requires_grad:
+            if use_ckpt:
                 y_both = checkpoint(
                     self._scan_1d_parallel, u_both, d_both, b_both, use_reentrant=False
                 )
@@ -128,7 +131,7 @@ class ModalityConditionedS6Block3D(nn.Module):
                 uc = u_both[i : i + chunk_size]
                 dc = d_both[i : i + chunk_size]
                 bc = b_both[i : i + chunk_size]
-                if torch.is_grad_enabled() and uc.requires_grad:
+                if use_ckpt:
                     yc = checkpoint(
                         self._scan_1d_parallel, uc, dc, bc, use_reentrant=False
                     )
