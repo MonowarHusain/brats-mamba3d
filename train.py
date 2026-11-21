@@ -19,6 +19,7 @@ def sliding_window_predict(
     v: torch.Tensor,
     patch_size: tuple[int, int, int] = (96, 96, 96),
     overlap: float = 0.25,
+    no_mod_cond: bool = False,
 ) -> tuple[torch.Tensor, float]:
     """8GB-VRAM-safe 3D sliding-window inference over full-brain volumes."""
     _, _, D, H, W = image.shape
@@ -41,12 +42,14 @@ def sliding_window_predict(
     if x_starts[-1] + pw < W:
         x_starts.append(W - pw)
 
+    cond_v = torch.ones_like(v) if no_mod_cond else v
+
     for z0 in z_starts:
         for y0 in y_starts:
             for x0 in x_starts:
                 patch = image[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw]
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                    logits, et_logit = model(patch, v)
+                    logits, et_logit = model(patch, cond_v)
                     probs = torch.sigmoid(logits)
                     et_p = torch.sigmoid(et_logit).item()
                 prob_sum[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw] += probs.float()
@@ -75,7 +78,7 @@ def compute_brats_dice(pred_bin: torch.Tensor, target_bin: torch.Tensor) -> list
 
 
 @torch.no_grad()
-def evaluate_subsets(model, val_loader, device, eval_masks):
+def evaluate_subsets(model, val_loader, device, eval_masks, no_mod_cond: bool = False):
     model.eval()
     results = {}
     for mask in eval_masks:
@@ -88,7 +91,7 @@ def evaluate_subsets(model, val_loader, device, eval_masks):
             lbl = batch["label"].to(device, non_blocking=True)
             targets = label_to_regions(lbl)
 
-            probs, max_et_prob = sliding_window_predict(model, img, v)
+            probs, max_et_prob = sliding_window_predict(model, img, v, no_mod_cond=no_mod_cond)
             pred_bin = (probs > 0.5).float()
 
             if max_et_prob < 0.35 and pred_bin[0, 2].sum() < 50:
@@ -112,19 +115,32 @@ def evaluate_subsets(model, val_loader, device, eval_masks):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Train MCMamba3D on BraTS 2023 with missing modalities")
+    parser.add_argument("--exp_name", type=str, default="mcmamba3d_base", help="Experiment name defining checkpoint and results directories")
     parser.add_argument("--proc_dir", type=str, default=r"C:\USER2\datasets\BraTS2023_proc")
-    parser.add_argument("--save_dir", type=str, default="checkpoints/mcmamba3d_base")
+    parser.add_argument("--save_dir", type=str, default=None, help="Directory to save checkpoints (defaults to checkpoints/<exp_name>)")
+    parser.add_argument("--results_dir", type=str, default=None, help="Directory to save results (defaults to results/<exp_name>)")
     parser.add_argument("--epochs", type=int, default=45)
     parser.add_argument("--accum_steps", type=int, default=4)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--val_every", type=int, default=5)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--resume_best", action="store_true")
+    parser.add_argument("--no_topo", action="store_true", help="Ablation: Disable anatomy-coupled topology loss (sets w_inc=0, w_grad=0, w_et_aux=0)")
+    parser.add_argument("--no_mod_cond", action="store_true", help="Ablation: Disable modality condition vector input (passes all-ones vector to model)")
     args = parser.parse_args()
 
+    if args.save_dir is None:
+        args.save_dir = os.path.join("checkpoints", args.exp_name)
+    if args.results_dir is None:
+        args.results_dir = os.path.join("results", args.exp_name)
+
     os.makedirs(args.save_dir, exist_ok=True)
+    os.makedirs(args.results_dir, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    print(f"=== Experiment: {args.exp_name} ===")
+    print(f"Checkpoints: {args.save_dir} | Results: {args.results_dir}")
 
     train_ds = BraTS23MissingModalityDataset(args.proc_dir, split="train", patch_size=(96, 96, 96))
     val_ds = BraTS23MissingModalityDataset(args.proc_dir, split="val", fixed_mask=[1, 1, 1, 1])
@@ -140,7 +156,17 @@ def main():
     val_loader = DataLoader(val_ds, batch_size=1, shuffle=False, num_workers=2, pin_memory=True)
 
     model = MCMamba3D(in_channels=4, base_ch=24, d_state=8).to(device)
-    criterion = AnatomyCoupledTopologyLoss(w_inc=0.25, w_grad=0.15, w_et_aux=0.10)
+
+    # Topology Loss vs. Baseline Pure Dice+BCE ablation
+    if args.no_topo:
+        criterion = AnatomyCoupledTopologyLoss(w_inc=0.0, w_grad=0.0, w_et_aux=0.0)
+        print("Ablation [--no_topo]: Topology loss weights set to 0.0 (Baseline Dice + BCE)")
+    else:
+        criterion = AnatomyCoupledTopologyLoss(w_inc=0.25, w_grad=0.15, w_et_aux=0.10)
+
+    if args.no_mod_cond:
+        print("Ablation [--no_mod_cond]: Modality condition vector disabled (passing all-ones vector to model)")
+
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
 
     start_epoch = 1
@@ -199,8 +225,10 @@ def main():
             lbl = batch["label"].to(device, non_blocking=True)
             v = batch["v"].to(device, non_blocking=True)
 
+            cond_v = torch.ones_like(v) if args.no_mod_cond else v
+
             with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                seg_logits, et_logit = model(img, v)
+                seg_logits, et_logit = model(img, cond_v)
                 loss, _ = criterion(seg_logits.float(), et_logit.float(), lbl, img, v)
 
             if not torch.isfinite(loss):
@@ -235,7 +263,7 @@ def main():
         )
 
         if epoch % args.val_every == 0 or epoch == args.epochs:
-            val_res = evaluate_subsets(model, val_loader, device, eval_masks)
+            val_res = evaluate_subsets(model, val_loader, device, eval_masks, no_mod_cond=args.no_mod_cond)
             summary_means = {}
             for m_name, (wt, tc, et) in val_res.items():
                 mean_d = (wt + tc + et) / 3.0
