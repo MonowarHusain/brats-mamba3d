@@ -1,0 +1,32 @@
+% Requires \usepackage{booktabs, amssymb}
+\begin{table}[htbp]
+\centering
+\caption{BraTS 2023 Validation Dice Scores (\%) Across All 15 Modality Combinations (Epoch 33).}
+\label{tab:brats23_15_subsets}
+\begin{tabular}{cccc|cccc}
+\toprule
+T1 & T1ce & T2 & FLAIR & WT & TC & ET & Mean \\
+\midrule
+-- & -- & -- & \checkmark & 86.75 & 60.42 & 44.69 & 63.96 \\
+-- & -- & \checkmark & -- & 78.57 & 57.49 & 42.06 & 59.37 \\
+\checkmark & -- & -- & -- & 61.17 & 46.03 & 30.27 & 45.82 \\
+-- & \checkmark & -- & -- & 62.39 & 76.41 & 72.83 & 70.54 \\
+\midrule
+-- & -- & \checkmark & \checkmark & 89.31 & 67.92 & 51.30 & 69.51 \\
+\checkmark & -- & -- & \checkmark & 89.09 & 66.80 & 48.31 & 68.07 \\
+-- & \checkmark & -- & \checkmark & 88.63 & 85.41 & 80.60 & 84.88 \\
+\checkmark & -- & \checkmark & -- & 81.93 & 60.22 & 44.42 & 62.19 \\
+-- & \checkmark & \checkmark & -- & 82.53 & 83.50 & 80.05 & 82.03 \\
+\checkmark & \checkmark & -- & -- & 69.74 & 81.75 & 78.13 & 76.54 \\
+\midrule
+\checkmark & -- & \checkmark & \checkmark & 90.02 & 68.21 & 51.85 & 70.03 \\
+-- & \checkmark & \checkmark & \checkmark & 89.64 & 85.25 & 80.60 & 85.16 \\
+\checkmark & \checkmark & -- & \checkmark & 89.28 & 86.29 & 82.28 & 85.95 \\
+\checkmark & \checkmark & \checkmark & -- & 83.61 & 84.59 & 81.55 & 83.25 \\
+\midrule
+\checkmark & \checkmark & \checkmark & \checkmark & 90.34 & 85.88 & 81.60 & 85.94 \\
+\midrule
+\multicolumn{4}{c|}{\textbf{Average (15 Subsets)}} & \textbf{82.20} & \textbf{73.08} & \textbf{63.37} & \textbf{72.88} \\
+\bottomrule
+\end{tabular}
+\end{table}
