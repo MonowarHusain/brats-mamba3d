@@ -1,0 +1,276 @@
+{
+  "manifest_version": "1.0",
+  "project": "MCMamba3D",
+  "baseline_version": "v1.0",
+  "generated_at": "2026-12-10T01:13:09+06:00",
+  "git_baseline_tag": "archive/pre-v1.1-snapshot",
+  "git_baseline_commit": "f3733f14520ba9feabf9ab34b0215db9ac9e32bf",
+  "excluded_patterns": [
+    ".git/",
+    ".venv/",
+    "__pycache__/",
+    "*.py[cod]",
+    ".DS_Store",
+    "raw MRI volumes",
+    "processed MRI .npz volumes",
+    "large .pt checkpoints",
+    "credentials",
+    "temporary/conflicted empty IDE files"
+  ],
+  "available_artifacts": [
+    {
+      "relative_path": ".gitignore",
+      "size_bytes": 54,
+      "sha256": "c77fbcdc84757d2a229ff362c1b2e2d76882137905b59c95931b55a60b9acfa5",
+      "category": "config",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "train.py",
+      "size_bytes": 12178,
+      "sha256": "59793cc6d6b97d03e2e88c6db9370ac016b5b7e2016738587f45f62bb33fc22e",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "data/dataset.py",
+      "size_bytes": 2868,
+      "sha256": "5a2fa57123fb9d9ca3f7734185ff88be13e6b047bbfd2edd4e30db44cec13f06",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "data/preprocess_brats23.py",
+      "size_bytes": 6476,
+      "sha256": "12a0dc8b62777a0fea8c8ad95823572272745ed0ac25dd2711dd7dbaad4fdabc",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "losses/topology_loss.py",
+      "size_bytes": 3577,
+      "sha256": "7541292d83c7be097711403f1f64400091b4014f026120254f5cca8bbb2f1cfd",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "models/mc_mamba3d.py",
+      "size_bytes": 4399,
+      "sha256": "1488339d748aeb9b7322c03ed724ee01cf591de44e43bf9b1aed6f8bc01fd94e",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "models/s6_modulated.py",
+      "size_bytes": 6307,
+      "sha256": "7f7dccf309a84ddeab48f0f31048f10e2765becbe63cd6483d35a681b824fdc3",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "scripts/check_vram.py",
+      "size_bytes": 1513,
+      "sha256": "40a05cf4c94e342aeaf3a72b3597a6ece1383a000d64290cc33038c7783d8480",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "scripts/eval_15_subsets.py",
+      "size_bytes": 9744,
+      "sha256": "4390b99247b43a26ef6be46341eaf4f440783deb2662e5dfcf0380c79d8201da",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "scripts/eval_hd95_and_qualitative.py",
+      "size_bytes": 10531,
+      "sha256": "b72592d3630043c72d3e392cf8f02ec28bbefa701b240e2becbc11393ab73f5b",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "scripts/eval_latent_alignment.py",
+      "size_bytes": 3926,
+      "sha256": "3b8c8dfa58f8a00361652ce1faf53faf4210b31ad78dcdaaa799d39d5d27ea85",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "scripts/plot_thesis_figures.py",
+      "size_bytes": 10115,
+      "sha256": "65fd01c77f63169619204d1aa0b31051ea69194cf88c5ad5bc76ecf729a7f08b",
+      "category": "source",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/results_15_subsets.csv",
+      "size_bytes": 727,
+      "sha256": "ba304004ab0326262169e72854ad54fd114be305edc8ae65365a1c0caddae4ba",
+      "category": "result_csv",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/results_15_subsets.tex",
+      "size_bytes": 1541,
+      "sha256": "008146d8046364d91c1251fe2fd7f329265370fb9b0a7fa7bd292bb585d97489",
+      "category": "result_table",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/results_hd95.csv",
+      "size_bytes": 423,
+      "sha256": "bea8b46805631ee23c66d0d0a89033a3198c9a60350928c38585d1dc2385ace6",
+      "category": "result_csv",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/results_hd95.tex",
+      "size_bytes": 964,
+      "sha256": "114f172c5cb64673855f160bdae894e6b090c160b809852a472295e2435cacf4",
+      "category": "result_table",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/latent_alignment.csv",
+      "size_bytes": 1194,
+      "sha256": "553f730940722ed6ce21003f0d5aad6db71928c610620dd528886435fa7c1652",
+      "category": "result_csv",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/qualitative_slices.npz",
+      "size_bytes": 290426,
+      "sha256": "4c8104906ace87e38b806bd527317842909221710f371e7894f8b5693e4fce93",
+      "category": "result_archive",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/figures/fig_latent_alignment.png",
+      "size_bytes": 466281,
+      "sha256": "f6e0817e1deb7ffa1df4e3db7b7cc98628f83a91b43769471ebd8ab88565adaf",
+      "category": "figure",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/figures/fig_latent_alignment.pdf",
+      "size_bytes": 58245,
+      "sha256": "69ea3a6e35170c977cacdacfc990a5c16302fc72e2b653b2bb7fda7cd8ffa46f",
+      "category": "figure",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/figures/fig_modality_tiers.png",
+      "size_bytes": 171280,
+      "sha256": "98716d4619d9664bc0c8dc3fe86b93c9bdfb409d2b4f2b5e363dcad693bcaab9",
+      "category": "figure",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/figures/fig_modality_tiers.pdf",
+      "size_bytes": 26150,
+      "sha256": "6acce46754168bd9f0266addfd690ebc785832c50099c08bf180037ed252cba6",
+      "category": "figure",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/figures/fig_qualitative_overlays.png",
+      "size_bytes": 705805,
+      "sha256": "4e761beb67999005697b7467c1ddaba8ec9ab4b5894dd4e76babadc73c403d9e",
+      "category": "figure",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/figures/fig_qualitative_overlays.pdf",
+      "size_bytes": 1647187,
+      "sha256": "0833d6b660c469e29a17249ad84f25cc605b213181027353bee3a964c9b9e635",
+      "category": "figure",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/figures/fig_training_curves.png",
+      "size_bytes": 245803,
+      "sha256": "667f598e40b9b23e45516d44d8b8bb89210ebe0465456d860fe29039c3ffe905",
+      "category": "figure",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "results/mcmamba3d_base/figures/fig_training_curves.pdf",
+      "size_bytes": 22474,
+      "sha256": "482893116a6c1aeec2e8685e35019cad83cbf13620889cfa0f34c7881ad04459",
+      "category": "figure",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "reports/hd95_qualitative/hd95_qualitative_log_ep33.tex",
+      "size_bytes": 8357,
+      "sha256": "5d4879ef65b032385cb95feb531aa88cec86e99120b9cd1adc584a098d893cc3",
+      "category": "report",
+      "verification_status": "VERIFIED_PRESENT"
+    },
+    {
+      "relative_path": "reports/hd95_qualitative/hd95_qualitative_log_ep33.pdf",
+      "size_bytes": 187324,
+      "sha256": "eac0b3b98008991549d13e4f8ef5bccca2cb3f7332d03e0c0d447f1e1ab4b341",
+      "category": "report",
+      "verification_status": "VERIFIED_PRESENT"
+    }
+  ],
+  "unavailable_external_artifacts": [
+    {
+      "relative_path": "C:\\USER2\\datasets\\BraTS2023_proc\\splits.json",
+      "expected_location": "C:\\USER2\\datasets\\BraTS2023_proc\\splits.json",
+      "size_bytes": null,
+      "sha256": null,
+      "category": "split_manifest",
+      "verification_status": "PENDING_VERIFICATION"
+    },
+    {
+      "relative_path": "D:\\USER2\\backups\\mcmamba3d_base\\final_ep33\\best_model.pt",
+      "expected_location": "D:\\USER2\\backups\\mcmamba3d_base\\final_ep33\\best_model.pt",
+      "size_bytes": null,
+      "sha256": null,
+      "category": "checkpoint",
+      "verification_status": "PENDING_VERIFICATION"
+    },
+    {
+      "relative_path": "checkpoints/mcmamba3d_base/best_model.pt",
+      "expected_location": "checkpoints/mcmamba3d_base/best_model.pt (Windows lab workstation)",
+      "size_bytes": null,
+      "sha256": null,
+      "category": "checkpoint",
+      "verification_status": "PENDING_VERIFICATION"
+    },
+    {
+      "relative_path": "checkpoints/mcmamba3d_base/last_model.pt",
+      "expected_location": "checkpoints/mcmamba3d_base/last_model.pt (Windows lab workstation)",
+      "size_bytes": null,
+      "sha256": null,
+      "category": "checkpoint",
+      "verification_status": "PENDING_VERIFICATION"
+    },
+    {
+      "relative_path": "checkpoints/mcmamba3d_base/train_log.csv",
+      "expected_location": "checkpoints/mcmamba3d_base/train_log.csv (Windows lab workstation)",
+      "size_bytes": null,
+      "sha256": null,
+      "category": "training_log",
+      "verification_status": "PENDING_VERIFICATION"
+    },
+    {
+      "relative_path": "D:\\USER2\\backups\\BraTS2023_raw",
+      "expected_location": "D:\\USER2\\backups\\BraTS2023_raw",
+      "size_bytes": null,
+      "sha256": null,
+      "category": "raw_dataset",
+      "verification_status": "PENDING_VERIFICATION"
+    },
+    {
+      "relative_path": "C:\\USER2\\datasets\\BraTS2023_proc",
+      "expected_location": "C:\\USER2\\datasets\\BraTS2023_proc",
+      "size_bytes": null,
+      "sha256": null,
+      "category": "processed_dataset",
+      "verification_status": "PENDING_VERIFICATION"
+    }
+  ]
+}
