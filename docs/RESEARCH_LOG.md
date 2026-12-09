@@ -29,3 +29,29 @@
   - Literature matrix entries require primary-source PDF verification (`12` extractions + `2` code inspections pending local import; `MCU-Net` and `HST-Mamba` pending full-text access).
 - **Next actions (Day 02):**
   - Implement CPU-side dataset & split audit tooling (`splits.json` verification, affine/geometry checks, zero-leakage normalization audit) ready to execute on the lab workstation at the next Saturday/Monday GPU session.
+
+---
+
+## Day 02 — 2026-12-10 (Asia/Dhaka)
+
+- **Objective:** Build a cross-platform, read-only automated dataset auditing framework (`scripts/audit_dataset.py`), validate it with synthetic unit tests (`tests/test_dataset_audit.py`), and prepare the Windows PowerShell runbook (`docs/LAB_SESSION_01.md`) for the next lab GPU session without altering any model, training, split, or dataset files.
+- **Work performed:**
+  1. Reviewed Day 01 documentation (`DAY_01.md`, `DATASET_PROTOCOL.md`, `KNOWN_ISSUES.md`, `BASELINE_REPORT.md`, `BASELINE_MANIFEST.json`) and verified clean Git working tree on `research/v1.1`.
+  2. Implemented `scripts/audit_dataset.py` supporting `manifest`, `quick`, and `full` modes, `splits.json` verification (`B1`), raw NIfTI discovery (`B2`), medical imaging geometry (`B3`), raw MRI & label content (`B4`), `allow_pickle=False` processed NPZ validation (`B5`), cohort reconciliation & 989-vs-1,251 accounting (`B6`), static missing-modality preprocessing audit (`B7`), optional SHA-256 & decoded-array duplicate detection (`B8`), and all 10 required outputs under `--output-dir` with documented exit codes (`0`, `1`, `2`).
+  3. Added pure-stdlib NIfTI-1 fallback reader (`struct` + `gzip` + `numpy`) alongside primary `nibabel` backend so raw NIfTI geometry and content checks run on MacBook `.venv` without installing `nibabel`.
+  4. Created `tests/test_dataset_audit.py` using stdlib `unittest` covering 23 synthetic test scenarios (all 25 Phase D checks).
+  5. Created `docs/LAB_SESSION_01.md` with copy-paste PowerShell commands for safe Git sync, environment capture, dataset path checks, `manifest`/`quick`/`full` audits, checkpoint/log hashing, and report collection.
+  6. Updated `docs/DATASET_PROTOCOL.md`, `docs/KNOWN_ISSUES.md`, `docs/ROADMAP.md`, `docs/RESEARCH_LOG.md`, and created `docs/DAILY_REPORTS/DAY_02.md`.
+- **Evidence examined:** `docs/DAILY_REPORTS/DAY_01.md`, `docs/DATASET_PROTOCOL.md`, `docs/KNOWN_ISSUES.md`, `docs/BASELINE_REPORT.md`, `docs/BASELINE_MANIFEST.json`, `data/preprocess_brats23.py`, `data/dataset.py`, `scripts/eval_*.py`, `.venv` installed modules.
+- **Files created:** `scripts/audit_dataset.py`, `tests/test_dataset_audit.py`, `docs/LAB_SESSION_01.md`, `docs/DAILY_REPORTS/DAY_02.md`.
+- **Files modified:** `docs/DATASET_PROTOCOL.md`, `docs/KNOWN_ISSUES.md`, `docs/RESEARCH_LOG.md`, `docs/ROADMAP.md`.
+- **Decisions made:**
+  - Used stdlib `unittest` for `tests/test_dataset_audit.py` (compatible with both `unittest` and `pytest`) because `pytest` is not installed in `.venv`.
+  - Implemented `nibabel` primary reader + `nifti1_stdlib_fallback` so synthetic NIfTI tests run offline without installing `nibabel`, while noting `nibabel` backend execution remains pending Lab Session 01.
+- **Problems discovered / remaining blockers:**
+  - MacBook `.venv` lacks `nibabel`, `scipy`, and `pytest` (documented explicitly; no packages downloaded).
+  - Real BraTS 2023 raw/processed files, `splits.json`, `train_log.csv`, and `best_model.pt` remain unavailable locally (`PENDING LAB ACCESS`).
+- **Tests executed:** `.venv/bin/python -W default -m unittest tests/test_dataset_audit.py -v` (`23` passed, `0` failed, `0` skipped); CLI smoke check on missing directories (`10` output files generated, exit code `0`).
+- **Next actions (Day 03 & Lab Session 01):**
+  - Day 03: Implement internal `x * v` modality masking enforcement, `cond_mode` registry (`none`, `film_v`, `film_v_var`, `joint_v_var`, `input_gate_ctrl`, etc.), and latent hook bug fix.
+  - Lab Session 01 (next Sat/Mon 1 PM–1 AM): Execute `docs/LAB_SESSION_01.md` on actual Windows dataset & checkpoints.

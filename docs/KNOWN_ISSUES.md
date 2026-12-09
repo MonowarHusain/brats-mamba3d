@@ -51,7 +51,7 @@
 - **Proposed Correction:** At evaluation time, compute bounding box strictly from `img * v` (or evaluate on a deterministic full-volume grid). Audit magnitude of normalization mask difference (`mod_data > 0` vs `any(imgs > 0)`) in Day 02 dataset tooling before deciding on re-preprocessing.
 - **Required Acceptance Test:** Assert evaluation outputs for subset `v` are invariant when missing channels in raw `img` are altered before evaluation, including bounding-box calculation.
 - **Scheduled Phase:** Day 02 (audit) & Day 07 (eval fix)
-- **Verification Status:** `CONFIRMED`
+- **Verification Status:** `CONFIRMED` (code audit completed; `scripts/audit_dataset.py` static `MM-01`..`MM-04` reporting added on Day 02; normalization & eval crop fixes remain scheduled for Day 07)
 
 ---
 
@@ -63,7 +63,7 @@
 - **Proposed Correction:** Build a Day 02 lab audit script inspecting `shape`, `affine`, `zooms`, and `axcodes` across all raw NIfTI cases (`T1, T1ce, T2, FLAIR, seg`).
 - **Required Acceptance Test:** Automated audit report verifying 100% shape, orientation, and `1.0 mm` isotropic spacing consistency across all 989 cohort cases on the lab machine.
 - **Scheduled Phase:** Day 02
-- **Verification Status:** `CONFIRMED`
+- **Verification Status:** `CONFIRMED` (auditor implemented in `scripts/audit_dataset.py` on Day 02 and validated on synthetic fixtures; physical dataset geometry check `PENDING LAB ACCESS`)
 
 ---
 
@@ -75,7 +75,7 @@
 - **Proposed Correction:** Implement a standalone dataset & split integrity auditor (`scripts/audit_dataset.py` on Day 02) verifying `splits.json` uniqueness, disjointness, subject-ID prefix separation, `.npz` tensor shapes/dtypes/NaNs/label sets, and raw folder inventory.
 - **Required Acceptance Test:** Zero duplicate IDs, zero cross-split overlaps, zero NaNs/Infs, valid label set `{0,1,2,3}`, and SHA-256 recorded for `splits.json`.
 - **Scheduled Phase:** Day 02
-- **Verification Status:** `CONFIRMED` (code gaps verified; physical dataset audit `PENDING LAB ACCESS`)
+- **Verification Status:** `CONFIRMED` (code gaps verified; `scripts/audit_dataset.py` & `tests/test_dataset_audit.py` implemented on Day 02; physical dataset audit `PENDING LAB ACCESS`)
 
 ---
 

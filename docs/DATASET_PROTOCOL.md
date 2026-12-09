@@ -79,4 +79,13 @@ Some BraTS 2023 GLI literature reports **1,251** training cases (historically ma
   2. Cases filtered out by `index_dataset` (e.g., missing `seg` or modality suffix mismatch in `MOD_RULES`, or non-`BraTS-GLI-` folder naming),
   3. Failed cases during `process_case`, or
   4. Another BraTS release variant.
-- **Required Action (Day 02 / Next Lab Session):** Inspect `D:\USER2\backups\BraTS2023_raw` and `C:\USER2\datasets\BraTS2023_proc\splits.json` directly using the Day 02 dataset audit script to count raw folders, incomplete cases, non-matching paths, and `.npz` files.
+- **Required Action (Day 02 / Next Lab Session):** Inspect `D:\USER2\backups\BraTS2023_raw` and `C:\USER2\datasets\BraTS2023_proc\splits.json` directly using the Day 02 dataset audit script (`scripts/audit_dataset.py`) to count raw folders, incomplete cases, non-matching paths, and `.npz` files.
+
+---
+
+## 7. Automated Read-Only Dataset Auditor (Day 02 Tooling)
+
+- **Auditor Script:** [scripts/audit_dataset.py](../scripts/audit_dataset.py) (modes: `manifest`, `quick`, `full`; strictly read-only on dataset paths; supports `nibabel` primary backend and pure-Python NIfTI-1 `struct`/`gzip` fallback when `nibabel` is absent locally).
+- **Synthetic Test Suite:** [tests/test_dataset_audit.py](../tests/test_dataset_audit.py) (`23` `unittest` cases covering split integrity, subject-prefix overlap, NIfTI affine/spacing mismatches, NPZ schema/NaN/label checks, empty-ET handling, reconciliation, report generation, and read-only invariance).
+- **Lab Execution Protocol:** [LAB_SESSION_01.md](LAB_SESSION_01.md).
+- **Important Verification Boundary:** Passing synthetic unit tests verifies the **auditor code logic** only; physical BraTS 2023 dataset integrity (`splits.json`, `989` vs `1,251` cases, NIfTI geometry, and `.npz` arrays) remains **`PENDING LAB ACCESS`** until executed on the Windows lab workstation.
