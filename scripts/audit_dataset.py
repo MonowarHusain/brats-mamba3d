@@ -278,6 +278,66 @@ def read_nifti(path: Path, load_data: bool = False) -> dict[str, Any]:
     return _read_nifti1_stdlib(path, load_data=load_data)
 
 
+def validate_segmentation_values(
+    arr: np.ndarray, allowed_int_labels: set[int]
+) -> dict[str, Any]:
+    """
+    Validates segmentation array values without unsafe float-to-int truncation
+    or crashing on NaN/Inf entries.
+    """
+    is_float = np.issubdtype(arr.dtype, np.floating)
+    if is_float:
+        finite_mask = np.isfinite(arr)
+        nan_count = int(np.isnan(arr).sum())
+        inf_count = int(np.isinf(arr).sum())
+    else:
+        finite_mask = np.ones(arr.shape, dtype=bool)
+        nan_count = 0
+        inf_count = 0
+
+    finite_vals = np.unique(arr[finite_mask]) if np.any(finite_mask) else np.array([], dtype=arr.dtype)
+    fractional_vals: list[float] = []
+    invalid_int_vals: list[int] = []
+    out_of_range_vals: list[float] = []
+    valid_int_vals: set[int] = set()
+
+    if is_float and finite_vals.size > 0:
+        frac_mask = finite_vals != np.floor(finite_vals)
+        fractional_vals = [float(v) for v in finite_vals[frac_mask]]
+        whole_vals = finite_vals[~frac_mask]
+        for v in whole_vals:
+            fv = float(v)
+            if abs(fv) <= 1_000_000.0:
+                iv = int(fv)
+                if iv in allowed_int_labels:
+                    valid_int_vals.add(iv)
+                else:
+                    invalid_int_vals.append(iv)
+            else:
+                out_of_range_vals.append(fv)
+    else:
+        for v in finite_vals:
+            iv = int(v)
+            if iv in allowed_int_labels:
+                valid_int_vals.add(iv)
+            else:
+                invalid_int_vals.append(iv)
+
+    wt_count = int(np.sum(finite_mask & (arr > 0)))
+    et_count = int(np.sum(finite_mask & ((arr == 3) | (arr == 4)))) if 4 in allowed_int_labels else int(np.sum(finite_mask & (arr == 3)))
+
+    return {
+        "nan_count": nan_count,
+        "inf_count": inf_count,
+        "fractional_vals": sorted(fractional_vals),
+        "invalid_int_vals": sorted(invalid_int_vals),
+        "out_of_range_vals": sorted(out_of_range_vals),
+        "valid_int_vals": sorted(valid_int_vals),
+        "wt_count": wt_count,
+        "et_count": et_count,
+    }
+
+
 def classify_raw_filename(filename: str) -> str | None:
     """Classifies a raw NIfTI filename using exact data/preprocess_brats23.py rules."""
     flow = filename.lower()
@@ -291,6 +351,7 @@ def classify_raw_filename(filename: str) -> str | None:
 
 def audit_splits(
     splits_path: Path | None,
+    splits_explicitly_supplied: bool,
     processed_ids: set[str] | None,
     complete_raw_ids: set[str] | None,
     seed: int,
@@ -300,10 +361,22 @@ def audit_splits(
 ) -> dict[str, Any]:
     """Audits splits.json structure, uniqueness, disjointness, naming, and determinism."""
     if splits_path is None:
-        logger.log(STATUS_SKIPPED, "Split manifest verification skipped (--splits not provided and not found).")
+        logger.log(STATUS_SKIPPED, "Split manifest verification skipped (--splits not provided and not auto-detected).")
         return {"status": STATUS_SKIPPED, "reason": "splits.json path not provided or unavailable"}
 
     if not splits_path.exists():
+        if splits_explicitly_supplied:
+            issues.append(
+                {
+                    "category": "split_manifest",
+                    "case_id": "-",
+                    "severity": STATUS_FAIL,
+                    "check": "splits_path_exists",
+                    "detail": f"Explicitly supplied splits manifest does not exist: {splits_path}",
+                }
+            )
+            logger.log(STATUS_FAIL, f"Explicitly supplied splits manifest missing: {splits_path}")
+            return {"status": STATUS_FAIL, "path": str(splits_path), "reason": "explicitly supplied path does not exist"}
         logger.log(STATUS_SKIPPED, f"Split manifest not found at {splits_path}; skipping.")
         return {"status": STATUS_SKIPPED, "path": str(splits_path), "reason": "file does not exist"}
 
@@ -592,8 +665,17 @@ def audit_raw_inventory(
         logger.log(STATUS_SKIPPED, "Raw directory audit skipped (--raw-dir not provided).")
         return {"status": STATUS_SKIPPED, "reason": "raw_dir not provided"}
     if not raw_dir.exists():
-        logger.log(STATUS_SKIPPED, f"Raw directory not found at {raw_dir}; skipping.")
-        return {"status": STATUS_SKIPPED, "path": str(raw_dir), "reason": "directory does not exist"}
+        issues.append(
+            {
+                "category": "raw_inventory",
+                "case_id": "-",
+                "severity": STATUS_FAIL,
+                "check": "raw_dir_exists",
+                "detail": f"Explicitly supplied raw directory does not exist: {raw_dir}",
+            }
+        )
+        logger.log(STATUS_FAIL, f"Explicitly supplied raw directory missing: {raw_dir}")
+        return {"status": STATUS_FAIL, "path": str(raw_dir), "reason": "explicitly supplied directory does not exist"}
     if not raw_dir.is_dir():
         issues.append(
             {
@@ -676,6 +758,17 @@ def audit_raw_inventory(
     status = STATUS_PASS
 
     all_case_ids = sorted(set(case_files.keys()) | set(unrecognized_in_case.keys()) | set(empty_files.keys()))
+    if len(all_case_ids) == 0:
+        status = STATUS_FAIL
+        issues.append(
+            {
+                "category": "raw_inventory",
+                "case_id": "-",
+                "severity": STATUS_FAIL,
+                "check": "non_empty_raw_dataset",
+                "detail": f"Raw directory contains zero discoverable BraTS-GLI cases: {raw_dir}",
+            }
+        )
     for cid in all_case_ids:
         fmap = case_files[cid]
         missing = [k for k in ALL_RAW_KEYS if len(fmap[k]) == 0]
@@ -801,6 +894,7 @@ def audit_raw_nifti_content_and_geometry(
     spacing_atol: float,
     expected_spacing: tuple[float, float, float],
     max_cases: int | None,
+    require_nibabel: bool,
     geometry_issues: list[dict[str, Any]],
     label_issues: list[dict[str, Any]],
     data_issues: list[dict[str, Any]],
@@ -812,10 +906,35 @@ def audit_raw_nifti_content_and_geometry(
     if not complete_cases:
         return {"status": STATUS_SKIPPED, "reason": "no complete raw cases available"}
 
+    if require_nibabel and not HAS_NIBABEL:
+        data_issues.append(
+            {
+                "category": "raw_nifti",
+                "case_id": "-",
+                "severity": STATUS_FAIL,
+                "check": "require_nibabel",
+                "detail": "Production nibabel backend required (--require-nibabel) but nibabel is not installed.",
+            }
+        )
+        logger.log(STATUS_FAIL, "nibabel is required (--require-nibabel) but unavailable.")
+        return {
+            "status": STATUS_FAIL,
+            "geometry_status": STATUS_FAIL,
+            "content_status": STATUS_FAIL if mode == "full" else STATUS_SKIPPED,
+            "cases_discovered": len(complete_cases),
+            "cases_checked": 0,
+            "cases_uninspected": len(complete_cases),
+            "is_sampled": False,
+            "backends_used": [],
+            "definitive_geometry_certified": False,
+            "certification_status": STATUS_NOT_VERIFIED,
+        }
+
     load_data = mode == "full"
-    case_ids = sorted(complete_cases.keys())
-    if max_cases is not None:
-        case_ids = case_ids[:max_cases]
+    all_case_ids = sorted(complete_cases.keys())
+    case_ids = all_case_ids[:max_cases] if max_cases is not None else all_case_ids
+    uninspected_ids = all_case_ids[len(case_ids) :]
+    is_sampled = len(uninspected_ids) > 0
 
     backends_used: set[str] = set()
     geom_status = STATUS_PASS
@@ -823,15 +942,30 @@ def audit_raw_nifti_content_and_geometry(
     empty_et_cases = 0
     empty_wt_cases = 0
     raw_label_4_cases = 0
+    invalid_case_ids: set[str] = set()
+    valid_case_ids: set[str] = set()
+
+    if is_sampled:
+        data_issues.append(
+            {
+                "category": "audit_coverage",
+                "case_id": "-",
+                "severity": STATUS_WARNING,
+                "check": "sampled_raw_coverage",
+                "detail": f"Raw NIfTI audit inspected {len(case_ids)}/{len(all_case_ids)} complete cases (--max-cases={max_cases}); {len(uninspected_ids)} uninspected.",
+            }
+        )
 
     for cid in case_ids:
         fmap = complete_cases[cid]
         ref_meta: dict[str, Any] | None = None
+        case_ok = True
         for key in ALL_RAW_KEYS:
             fpath = fmap[key]
             try:
                 info = read_nifti(fpath, load_data=load_data)
             except Exception as exc:
+                case_ok = False
                 geom_status = STATUS_FAIL
                 if load_data:
                     content_status = STATUS_FAIL
@@ -854,6 +988,7 @@ def audit_raw_nifti_content_and_geometry(
             axcodes = info["axcodes"]
 
             if len(shape) != 3:
+                case_ok = False
                 geom_status = STATUS_FAIL
                 geometry_issues.append(
                     {
@@ -867,6 +1002,7 @@ def audit_raw_nifti_content_and_geometry(
                 )
 
             if not np.isfinite(affine).all():
+                case_ok = False
                 geom_status = STATUS_FAIL
                 geometry_issues.append(
                     {
@@ -880,6 +1016,7 @@ def audit_raw_nifti_content_and_geometry(
                 )
 
             if len(spacing) != 3 or not np.allclose(spacing, expected_spacing, atol=spacing_atol):
+                case_ok = False
                 geom_status = STATUS_FAIL
                 geometry_issues.append(
                     {
@@ -896,6 +1033,7 @@ def audit_raw_nifti_content_and_geometry(
                 ref_meta = info
             else:
                 if shape != ref_meta["shape"]:
+                    case_ok = False
                     geom_status = STATUS_FAIL
                     geometry_issues.append(
                         {
@@ -908,6 +1046,7 @@ def audit_raw_nifti_content_and_geometry(
                         }
                     )
                 if not np.allclose(affine, ref_meta["affine"], atol=affine_atol):
+                    case_ok = False
                     geom_status = STATUS_FAIL
                     max_diff = float(np.max(np.abs(affine - ref_meta["affine"])))
                     geometry_issues.append(
@@ -921,6 +1060,7 @@ def audit_raw_nifti_content_and_geometry(
                         }
                     )
                 if axcodes != ref_meta["axcodes"]:
+                    case_ok = False
                     geom_status = STATUS_FAIL
                     geometry_issues.append(
                         {
@@ -936,7 +1076,9 @@ def audit_raw_nifti_content_and_geometry(
             if load_data and info["data"] is not None:
                 arr = info["data"]
                 if key == "seg":
-                    if not np.isfinite(arr).all():
+                    seg_check = validate_segmentation_values(arr, EXPECTED_RAW_LABELS)
+                    if seg_check["nan_count"] > 0 or seg_check["inf_count"] > 0:
+                        case_ok = False
                         content_status = STATUS_FAIL
                         label_issues.append(
                             {
@@ -944,14 +1086,26 @@ def audit_raw_nifti_content_and_geometry(
                                 "case_id": cid,
                                 "severity": STATUS_FAIL,
                                 "issue_type": "non_finite_seg",
-                                "detail": "Segmentation contains NaN/Inf values.",
+                                "detail": f"Segmentation contains NaN={seg_check['nan_count']}, Inf={seg_check['inf_count']}.",
                             }
                         )
-                    uniq_vals = set(int(v) for v in np.unique(arr))
-                    if 4 in uniq_vals:
+                    if seg_check["fractional_vals"]:
+                        case_ok = False
+                        content_status = STATUS_FAIL
+                        label_issues.append(
+                            {
+                                "source": "raw_nifti",
+                                "case_id": cid,
+                                "severity": STATUS_FAIL,
+                                "issue_type": "fractional_raw_label",
+                                "detail": f"Fractional segmentation values detected (never truncated): {seg_check['fractional_vals'][:10]}",
+                            }
+                        )
+                    if 4 in seg_check["valid_int_vals"]:
                         raw_label_4_cases += 1
-                    invalid_vals = sorted(uniq_vals - EXPECTED_RAW_LABELS)
+                    invalid_vals = seg_check["invalid_int_vals"] + seg_check["out_of_range_vals"]
                     if invalid_vals:
+                        case_ok = False
                         content_status = STATUS_FAIL
                         label_issues.append(
                             {
@@ -959,11 +1113,11 @@ def audit_raw_nifti_content_and_geometry(
                                 "case_id": cid,
                                 "severity": STATUS_FAIL,
                                 "issue_type": "invalid_raw_label",
-                                "detail": f"Unexpected raw seg labels {invalid_vals}; allowed {sorted(EXPECTED_RAW_LABELS)}",
+                                "detail": f"Unexpected raw seg labels {invalid_vals[:10]}; allowed {sorted(EXPECTED_RAW_LABELS)}",
                             }
                         )
-                    wt_count = int(np.sum(arr > 0))
-                    et_count = int(np.sum((arr == 3) | (arr == 4)))
+                    wt_count = seg_check["wt_count"]
+                    et_count = seg_check["et_count"]
                     if wt_count == 0:
                         empty_wt_cases += 1
                         if content_status == STATUS_PASS:
@@ -974,7 +1128,7 @@ def audit_raw_nifti_content_and_geometry(
                                 "case_id": cid,
                                 "severity": STATUS_WARNING,
                                 "issue_type": "empty_whole_tumor",
-                                "detail": "Raw segmentation has zero tumor voxels (WT=0).",
+                                "detail": "Raw segmentation has zero finite tumor voxels (WT=0).",
                             }
                         )
                     if et_count == 0:
@@ -983,6 +1137,7 @@ def audit_raw_nifti_content_and_geometry(
                     n_nan = int(np.isnan(arr).sum())
                     n_inf = int(np.isinf(arr).sum())
                     if n_nan > 0 or n_inf > 0:
+                        case_ok = False
                         content_status = STATUS_FAIL
                         data_issues.append(
                             {
@@ -997,6 +1152,7 @@ def audit_raw_nifti_content_and_geometry(
                         vmin = float(arr.min())
                         vmax = float(arr.max())
                         if np.all(arr == 0):
+                            case_ok = False
                             content_status = STATUS_FAIL
                             data_issues.append(
                                 {
@@ -1008,6 +1164,7 @@ def audit_raw_nifti_content_and_geometry(
                                 }
                             )
                         elif vmin == vmax:
+                            case_ok = False
                             content_status = STATUS_FAIL
                             data_issues.append(
                                 {
@@ -1030,22 +1187,47 @@ def audit_raw_nifti_content_and_geometry(
                                     "detail": f"Raw {key} has zero voxels > 0 (min={vmin:.4g}, max={vmax:.4g}).",
                                 }
                             )
+        if case_ok:
+            valid_case_ids.add(cid)
+        else:
+            invalid_case_ids.add(cid)
+
+    definitive_certified = bool(HAS_NIBABEL and len(case_ids) > 0 and backends_used == {"nibabel"} and geom_status == STATUS_PASS and not is_sampled)
+    cert_status = STATUS_PASS if definitive_certified else STATUS_NOT_VERIFIED
+    if "nifti1_stdlib_fallback" in backends_used:
+        data_issues.append(
+            {
+                "category": "nifti_backend",
+                "case_id": "-",
+                "severity": STATUS_WARNING,
+                "check": "production_nibabel_backend",
+                "detail": "Fallback NIfTI-1 reader used (nibabel unavailable); suitable for synthetic development tests only, not definitive clinical geometry certification.",
+            }
+        )
 
     logger.log(
         geom_status,
-        f"Raw NIfTI geometry check ({len(case_ids)} cases, backends={sorted(backends_used)}): {geom_status}",
+        f"Raw NIfTI geometry check ({len(case_ids)}/{len(all_case_ids)} cases, backends={sorted(backends_used)}, certified={definitive_certified}): {geom_status}",
     )
     if load_data:
         logger.log(
             content_status,
-            f"Raw NIfTI content check: {content_status} (empty_et={empty_et_cases}, empty_wt={empty_wt_cases}, raw_label_4={raw_label_4_cases})",
+            f"Raw NIfTI content check: {content_status} (valid={len(valid_case_ids)}, invalid={len(invalid_case_ids)}, empty_et={empty_et_cases}, empty_wt={empty_wt_cases}, raw_label_4={raw_label_4_cases})",
         )
+    overall_nifti = STATUS_FAIL if STATUS_FAIL in (geom_status, content_status) else (STATUS_WARNING if (STATUS_WARNING in (geom_status, content_status) or is_sampled) else STATUS_PASS)
     return {
-        "status": STATUS_FAIL if STATUS_FAIL in (geom_status, content_status) else (STATUS_WARNING if STATUS_WARNING in (geom_status, content_status) else STATUS_PASS),
+        "status": overall_nifti,
         "geometry_status": geom_status,
         "content_status": content_status,
+        "cases_discovered": len(all_case_ids),
         "cases_checked": len(case_ids),
+        "cases_uninspected": len(uninspected_ids),
+        "valid_cases": len(valid_case_ids),
+        "invalid_cases": len(invalid_case_ids),
+        "is_sampled": is_sampled,
         "backends_used": sorted(backends_used),
+        "definitive_geometry_certified": definitive_certified,
+        "certification_status": cert_status,
         "empty_et_cases": empty_et_cases if load_data else None,
         "empty_wt_cases": empty_wt_cases if load_data else None,
         "raw_label_4_cases": raw_label_4_cases if load_data else None,
@@ -1069,6 +1251,8 @@ def audit_processed_npz(
     processed_dir: Path | None,
     mode: str,
     max_cases: int | None,
+    patch_size: tuple[int, int, int],
+    norm_thresholds: dict[str, float],
     hash_duplicates: bool,
     array_fingerprints: bool,
     label_issues: list[dict[str, Any]],
@@ -1080,8 +1264,17 @@ def audit_processed_npz(
         logger.log(STATUS_SKIPPED, "Processed NPZ audit skipped (--processed-dir not provided).")
         return {"status": STATUS_SKIPPED, "reason": "processed_dir not provided"}
     if not processed_dir.exists():
-        logger.log(STATUS_SKIPPED, f"Processed directory not found at {processed_dir}; skipping.")
-        return {"status": STATUS_SKIPPED, "path": str(processed_dir), "reason": "directory does not exist"}
+        data_issues.append(
+            {
+                "category": "processed_npz",
+                "case_id": "-",
+                "severity": STATUS_FAIL,
+                "check": "processed_dir_exists",
+                "detail": f"Explicitly supplied processed directory does not exist: {processed_dir}",
+            }
+        )
+        logger.log(STATUS_FAIL, f"Explicitly supplied processed directory missing: {processed_dir}")
+        return {"status": STATUS_FAIL, "path": str(processed_dir), "reason": "explicitly supplied directory does not exist"}
     if not processed_dir.is_dir():
         data_issues.append(
             {
@@ -1094,25 +1287,77 @@ def audit_processed_npz(
         )
         return {"status": STATUS_FAIL, "path": str(processed_dir), "reason": "not a directory"}
 
-    npz_files = sorted(processed_dir.glob("*.npz"))
-    if max_cases is not None:
-        npz_files = npz_files[:max_cases]
+    all_npz_files = sorted(processed_dir.glob("*.npz"))
+    if len(all_npz_files) == 0:
+        data_issues.append(
+            {
+                "category": "processed_npz",
+                "case_id": "-",
+                "severity": STATUS_FAIL,
+                "check": "non_empty_processed_dataset",
+                "detail": f"Processed directory contains zero .npz files: {processed_dir}",
+            }
+        )
+        logger.log(STATUS_FAIL, f"Processed directory is empty (0 .npz files): {processed_dir}")
+        return {
+            "status": STATUS_FAIL,
+            "path": str(processed_dir),
+            "total_discovered": 0,
+            "total_processed": 0,
+            "cases_inspected": 0,
+            "cases_uninspected": 0,
+            "is_sampled": False,
+            "valid_processed": 0,
+            "invalid_processed": 0,
+            "below_patch_size_cases": 0,
+            "all_processed_ids": [],
+            "inspected_processed_ids": [],
+            "uninspected_processed_ids": [],
+            "valid_processed_ids": [],
+            "invalid_processed_ids": [],
+            "below_patch_size_ids": [],
+            "inventory_rows": [],
+            "file_hashes": {},
+            "array_hashes": {},
+        }
+
+    inspected_files = all_npz_files[:max_cases] if (max_cases is not None and mode != "manifest") else all_npz_files
+    inspected_set = {p.stem for p in inspected_files}
+    uninspected_files = [p for p in all_npz_files if p.stem not in inspected_set]
+    is_sampled = len(uninspected_files) > 0
 
     inventory_rows: list[dict[str, Any]] = []
     valid_ids: set[str] = set()
     invalid_ids: set[str] = set()
-    all_ids: list[str] = []
+    below_patch_size_ids: list[str] = []
+    all_ids: list[str] = [p.stem for p in all_npz_files]
+    inspected_ids: list[str] = []
+    uninspected_ids: list[str] = [p.stem for p in uninspected_files]
     file_hashes: dict[str, list[str]] = defaultdict(list)
     array_hashes: dict[str, list[str]] = defaultdict(list)
 
     status = STATUS_PASS
     empty_et_cases = 0
     empty_wt_cases = 0
+    suspicious_norm_cases = 0
+    constant_channel_cases = 0
     load_arrays = mode == "full"
 
-    for npz_path in npz_files:
+    if is_sampled:
+        status = STATUS_WARNING
+        data_issues.append(
+            {
+                "category": "audit_coverage",
+                "case_id": "-",
+                "severity": STATUS_WARNING,
+                "check": "sampled_processed_coverage",
+                "detail": f"Processed NPZ audit inspected {len(inspected_files)}/{len(all_npz_files)} files (--max-cases={max_cases}); {len(uninspected_files)} discovered files uninspected.",
+            }
+        )
+
+    for npz_path in inspected_files:
         cid = npz_path.stem
-        all_ids.append(cid)
+        inspected_ids.append(cid)
         file_sha = sha256_file(npz_path) if hash_duplicates else ""
         if file_sha:
             file_hashes[file_sha].append(cid)
@@ -1125,21 +1370,32 @@ def audit_processed_npz(
         nan_count = 0
         inf_count = 0
         zero_channels: list[int] = []
+        constant_channels: list[int] = []
+        suspicious_norm_channels: list[str] = []
         fg_voxels = 0
+        bg_zero_frac = ""
         et_voxels = 0
         wt_voxels = 0
+        ch_mins: list[str] = []
+        ch_maxs: list[str] = []
         ch_means: list[str] = []
         ch_stds: list[str] = []
         arr_fp = ""
 
         if mode == "manifest":
-            inventory_rows.append({"case_id": cid, "file_name": npz_path.name, "size_bytes": npz_path.stat().st_size, "valid": 1})
-            valid_ids.add(cid)
+            inventory_rows.append(
+                {
+                    "case_id": cid,
+                    "file_name": npz_path.name,
+                    "size_bytes": npz_path.stat().st_size,
+                    "inspected": 0,
+                    "valid": STATUS_NOT_VERIFIED,
+                }
+            )
             continue
 
         try:
             if not load_arrays:
-                # Quick mode: inspect archive headers without allocating full voxel arrays
                 with zipfile.ZipFile(npz_path, "r") as zf:
                     names = set(zf.namelist())
                     if "image.npy" not in names or "label.npy" not in names:
@@ -1184,6 +1440,8 @@ def audit_processed_npz(
                     if len(img_shape) == 4 and img_shape[0] == 4:
                         fg_mask = np.any(img_f32 != 0, axis=0)
                         fg_voxels = int(fg_mask.sum())
+                        total_voxels = int(np.prod(img_shape[1:]))
+                        bg_zero_frac = f"{1.0 - (fg_voxels / max(1, total_voxels)):.4f}"
                         for c in range(4):
                             ch = img_f32[c]
                             if np.all(ch == 0):
@@ -1191,11 +1449,35 @@ def audit_processed_npz(
                             nz = ch[fg_mask] if fg_voxels > 0 else ch
                             finite_nz = nz[np.isfinite(nz)]
                             if finite_nz.size > 0:
-                                ch_means.append(f"{float(finite_nz.mean()):.4f}")
-                                ch_stds.append(f"{float(finite_nz.std()):.4f}")
+                                cmin = float(finite_nz.min())
+                                cmax = float(finite_nz.max())
+                                cmean = float(finite_nz.mean())
+                                cstd = float(finite_nz.std())
+                                ch_mins.append(f"{cmin:.4f}")
+                                ch_maxs.append(f"{cmax:.4f}")
+                                ch_means.append(f"{cmean:.4f}")
+                                ch_stds.append(f"{cstd:.4f}")
+
+                                if c not in zero_channels and (cmin == cmax or cstd == 0.0):
+                                    constant_channels.append(c)
+                                elif c not in zero_channels:
+                                    reasons = []
+                                    if abs(cmean) > norm_thresholds["mean_abs_warn"]:
+                                        reasons.append(f"|mean|={abs(cmean):.2f}>{norm_thresholds['mean_abs_warn']}")
+                                    if cstd < norm_thresholds["std_min_warn"]:
+                                        reasons.append(f"std={cstd:.2f}<{norm_thresholds['std_min_warn']}")
+                                    if cstd > norm_thresholds["std_max_warn"]:
+                                        reasons.append(f"std={cstd:.2f}>{norm_thresholds['std_max_warn']}")
+                                    if max(abs(cmin), abs(cmax)) > norm_thresholds["max_abs_warn"]:
+                                        reasons.append(f"max_abs={max(abs(cmin), abs(cmax)):.2f}>{norm_thresholds['max_abs_warn']}")
+                                    if reasons:
+                                        suspicious_norm_channels.append(f"ch{c}:{'&'.join(reasons)}")
                             else:
+                                ch_mins.append("nan")
+                                ch_maxs.append("nan")
                                 ch_means.append("nan")
                                 ch_stds.append("nan")
+
                         if zero_channels:
                             case_ok = False
                             status = STATUS_FAIL
@@ -1208,9 +1490,59 @@ def audit_processed_npz(
                                     "detail": f"Channel(s) {zero_channels} are entirely zero in {npz_path.name}.",
                                 }
                             )
+                        if constant_channels:
+                            constant_channel_cases += 1
+                            case_ok = False
+                            status = STATUS_FAIL
+                            data_issues.append(
+                                {
+                                    "category": "processed_npz",
+                                    "case_id": cid,
+                                    "severity": STATUS_FAIL,
+                                    "check": "npz_constant_channel",
+                                    "detail": f"Channel(s) {constant_channels} have zero foreground variance / constant intensity in {npz_path.name}.",
+                                }
+                            )
+                        if suspicious_norm_channels:
+                            suspicious_norm_cases += 1
+                            if status == STATUS_PASS:
+                                status = STATUS_WARNING
+                            data_issues.append(
+                                {
+                                    "category": "processed_normalization",
+                                    "case_id": cid,
+                                    "severity": STATUS_WARNING,
+                                    "check": "suspicious_normalization",
+                                    "detail": f"Heuristic Z-score normalization warning in {npz_path.name}: {suspicious_norm_channels}",
+                                }
+                            )
 
-                    uniq_lbl = set(int(v) for v in np.unique(lbl))
-                    bad_lbl = sorted(uniq_lbl - EXPECTED_PROCESSED_LABELS)
+                    lbl_check = validate_segmentation_values(lbl, EXPECTED_PROCESSED_LABELS)
+                    if lbl_check["nan_count"] > 0 or lbl_check["inf_count"] > 0:
+                        case_ok = False
+                        status = STATUS_FAIL
+                        label_issues.append(
+                            {
+                                "source": "processed_npz",
+                                "case_id": cid,
+                                "severity": STATUS_FAIL,
+                                "issue_type": "non_finite_processed_label",
+                                "detail": f"Processed label contains NaN={lbl_check['nan_count']}, Inf={lbl_check['inf_count']}.",
+                            }
+                        )
+                    if lbl_check["fractional_vals"]:
+                        case_ok = False
+                        status = STATUS_FAIL
+                        label_issues.append(
+                            {
+                                "source": "processed_npz",
+                                "case_id": cid,
+                                "severity": STATUS_FAIL,
+                                "issue_type": "fractional_processed_label",
+                                "detail": f"Fractional processed labels detected: {lbl_check['fractional_vals'][:10]}",
+                            }
+                        )
+                    bad_lbl = lbl_check["invalid_int_vals"] + lbl_check["out_of_range_vals"]
                     if bad_lbl:
                         case_ok = False
                         status = STATUS_FAIL
@@ -1220,12 +1552,12 @@ def audit_processed_npz(
                                 "case_id": cid,
                                 "severity": STATUS_FAIL,
                                 "issue_type": "invalid_processed_label",
-                                "detail": f"Unexpected processed labels {bad_lbl}; allowed {sorted(EXPECTED_PROCESSED_LABELS)}",
+                                "detail": f"Unexpected processed labels {bad_lbl[:10]}; allowed {sorted(EXPECTED_PROCESSED_LABELS)}",
                             }
                         )
 
-                    wt_voxels = int(np.sum(lbl > 0))
-                    et_voxels = int(np.sum(lbl == 3))
+                    wt_voxels = lbl_check["wt_count"]
+                    et_voxels = lbl_check["et_count"]
                     if wt_voxels == 0:
                         empty_wt_cases += 1
                         if status == STATUS_PASS:
@@ -1262,16 +1594,17 @@ def audit_processed_npz(
                         "detail": f"Expected image shape (4, D, H, W), got {img_shape}.",
                     }
                 )
-            elif any(d < m for d, m in zip(img_shape[1:], MIN_PATCH_SHAPE)):
-                if status == STATUS_PASS:
-                    status = STATUS_WARNING
+            elif any(d < m for d, m in zip(img_shape[1:], patch_size)):
+                below_patch_size_ids.append(cid)
+                case_ok = False
+                status = STATUS_FAIL
                 data_issues.append(
                     {
                         "category": "processed_npz",
                         "case_id": cid,
-                        "severity": STATUS_WARNING,
-                        "check": "npz_min_spatial_shape",
-                        "detail": f"Spatial dims {img_shape[1:]} smaller than patch size {MIN_PATCH_SHAPE}.",
+                        "severity": STATUS_FAIL,
+                        "check": "npz_below_patch_size",
+                        "detail": f"Spatial dims {img_shape[1:]} smaller than required training patch size {patch_size}.",
                     }
                 )
 
@@ -1336,6 +1669,7 @@ def audit_processed_npz(
                 "case_id": cid,
                 "file_name": npz_path.name,
                 "size_bytes": npz_path.stat().st_size,
+                "inspected": 1,
                 "image_shape": "x".join(map(str, img_shape)),
                 "label_shape": "x".join(map(str, lbl_shape)),
                 "image_dtype": img_dtype,
@@ -1343,9 +1677,14 @@ def audit_processed_npz(
                 "nan_count": nan_count,
                 "inf_count": inf_count,
                 "zero_channels": ";".join(map(str, zero_channels)),
+                "constant_channels": ";".join(map(str, constant_channels)),
+                "suspicious_norm": ";".join(suspicious_norm_channels),
                 "fg_voxels": fg_voxels,
+                "bg_zero_frac": bg_zero_frac,
                 "wt_voxels": wt_voxels,
                 "et_voxels": et_voxels,
+                "ch_mins": ";".join(ch_mins),
+                "ch_maxs": ";".join(ch_maxs),
                 "ch_means": ";".join(ch_means),
                 "ch_stds": ";".join(ch_stds),
                 "sha256": file_sha,
@@ -1354,19 +1693,42 @@ def audit_processed_npz(
             }
         )
 
+    if mode != "manifest":
+        for npz_path in uninspected_files:
+            inventory_rows.append(
+                {
+                    "case_id": npz_path.stem,
+                    "file_name": npz_path.name,
+                    "size_bytes": npz_path.stat().st_size,
+                    "inspected": 0,
+                    "valid": STATUS_NOT_VERIFIED,
+                }
+            )
+
     logger.log(
         status,
-        f"Processed NPZ audit ({mode}): total={len(npz_files)}, valid={len(valid_ids)}, invalid={len(invalid_ids)}",
+        f"Processed NPZ audit ({mode}): discovered={len(all_npz_files)}, inspected={len(inspected_ids)}, "
+        f"uninspected={len(uninspected_ids)}, valid={len(valid_ids)}, invalid={len(invalid_ids)}",
     )
     return {
         "status": status,
         "path": str(processed_dir),
-        "total_processed": len(npz_files),
+        "total_discovered": len(all_npz_files),
+        "total_processed": len(all_npz_files),
+        "cases_inspected": len(inspected_ids) if mode != "manifest" else 0,
+        "cases_uninspected": len(uninspected_ids) if mode != "manifest" else len(all_npz_files),
+        "is_sampled": is_sampled,
         "valid_processed": len(valid_ids),
         "invalid_processed": len(invalid_ids),
+        "below_patch_size_cases": len(below_patch_size_ids),
+        "constant_channel_cases": constant_channel_cases if load_arrays else None,
+        "suspicious_norm_cases": suspicious_norm_cases if load_arrays else None,
         "all_processed_ids": all_ids,
+        "inspected_processed_ids": inspected_ids if mode != "manifest" else [],
+        "uninspected_processed_ids": uninspected_ids if mode != "manifest" else all_ids,
         "valid_processed_ids": sorted(valid_ids),
         "invalid_processed_ids": sorted(invalid_ids),
+        "below_patch_size_ids": sorted(below_patch_size_ids),
         "empty_et_cases": empty_et_cases if load_arrays else None,
         "empty_wt_cases": empty_wt_cases if load_arrays else None,
         "inventory_rows": inventory_rows,
@@ -1384,19 +1746,28 @@ def reconcile_cohort(
     logger: AuditLogger,
 ) -> dict[str, Any]:
     """Reconciles raw cases, complete raw cases, processed NPZ files, and split manifest."""
-    raw_available = raw_res.get("status") not in (STATUS_SKIPPED,)
-    proc_available = proc_res.get("status") not in (STATUS_SKIPPED,)
+    raw_available = raw_res.get("status") not in (STATUS_SKIPPED,) and "all_raw_ids" in raw_res
+    proc_available = proc_res.get("status") not in (STATUS_SKIPPED,) and "all_processed_ids" in proc_res
     split_available = split_res.get("status") not in (STATUS_SKIPPED,) and "all_manifest_ids" in split_res
 
     if not (raw_available or proc_available or split_available):
-        logger.log(STATUS_SKIPPED, "Cohort reconciliation skipped (no raw, processed, or split inputs available).")
-        return {"status": STATUS_SKIPPED, "rows": [], "discrepancy_status": STATUS_NOT_VERIFIED}
+        any_failed = STATUS_FAIL in (raw_res.get("status"), proc_res.get("status"), split_res.get("status"))
+        rec_st = STATUS_FAIL if any_failed else STATUS_SKIPPED
+        msg = (
+            "Cohort reconciliation failed because input path(s) failed initial validation."
+            if any_failed
+            else "Cohort reconciliation skipped (no raw, processed, or split inputs available)."
+        )
+        logger.log(rec_st, msg)
+        return {"status": rec_st, "rows": [], "discrepancy_status": STATUS_NOT_VERIFIED, "reason": msg}
 
     raw_all = set(raw_res.get("all_raw_ids", [])) if raw_available else set()
     raw_complete = set(raw_res.get("complete_cases_map", {}).keys()) if raw_available else set()
     raw_dups = set(raw_res.get("duplicate_mod_cases", [])) if raw_available else set()
     proc_all = set(proc_res.get("all_processed_ids", [])) if proc_available else set()
+    proc_inspected = set(proc_res.get("inspected_processed_ids", [])) if proc_available else set()
     proc_valid = set(proc_res.get("valid_processed_ids", [])) if proc_available else set()
+    proc_invalid = set(proc_res.get("invalid_processed_ids", [])) if proc_available else set()
     manifest_all = set(split_res.get("all_manifest_ids", [])) if split_available else set()
     id_to_split = split_res.get("id_to_split", {}) if split_available else {}
 
@@ -1420,7 +1791,9 @@ def reconcile_cohort(
         in_raw = cid in raw_all
         in_raw_comp = cid in raw_complete
         in_proc = cid in proc_all
+        is_proc_inspected = cid in proc_inspected
         in_proc_valid = cid in proc_valid
+        in_proc_invalid = cid in proc_invalid
         split_name = id_to_split.get(cid, "")
         notes: list[str] = []
 
@@ -1432,8 +1805,10 @@ def reconcile_cohort(
             notes.append("duplicate_raw_modality")
         if proc_available and not in_proc:
             notes.append("missing_processed_npz")
-        if in_proc and not in_proc_valid:
+        if in_proc and in_proc_invalid:
             notes.append("invalid_processed_npz")
+        elif in_proc and not is_proc_inspected:
+            notes.append("uninspected_processed_npz")
         if split_available and not split_name:
             notes.append("absent_from_splits_json")
 
@@ -1443,16 +1818,25 @@ def reconcile_cohort(
         elif notes:
             rec_status = STATUS_WARNING
 
+        if not proc_available:
+            proc_valid_col: Any = STATUS_SKIPPED
+        elif not in_proc:
+            proc_valid_col = 0
+        elif not is_proc_inspected:
+            proc_valid_col = STATUS_NOT_VERIFIED
+        else:
+            proc_valid_col = int(in_proc_valid)
+
         rows.append(
             {
                 "case_id": cid,
                 "subject_prefix": extract_subject_prefix(cid),
                 "subject_session_count": subj_counter[extract_subject_prefix(cid)],
-                "raw_present": int(in_raw) if raw_available else "SKIPPED",
-                "raw_complete": int(in_raw_comp) if raw_available else "SKIPPED",
-                "processed_present": int(in_proc) if proc_available else "SKIPPED",
-                "processed_valid": int(in_proc_valid) if proc_available else "SKIPPED",
-                "manifest_split": split_name if split_available else "SKIPPED",
+                "raw_present": int(in_raw) if raw_available else STATUS_SKIPPED,
+                "raw_complete": int(in_raw_comp) if raw_available else STATUS_SKIPPED,
+                "processed_present": int(in_proc) if proc_available else STATUS_SKIPPED,
+                "processed_valid": proc_valid_col,
+                "manifest_split": split_name if split_available else STATUS_SKIPPED,
                 "reconciliation_status": rec_status,
                 "notes": ";".join(notes),
             }
@@ -1624,8 +2008,78 @@ def write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> 
             writer.writerow({k: r.get(k, "") for k in fieldnames})
 
 
+def evaluate_training_readiness(
+    mode: str,
+    overall_status: str,
+    split_res: dict[str, Any],
+    raw_res: dict[str, Any],
+    raw_nifti_res: dict[str, Any],
+    proc_res: dict[str, Any],
+    recon_res: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Determines whether the audited dataset state supports launching training.
+    A skipped, sampled, fallback-NIfTI, or failed audit must never imply readiness.
+    """
+    reasons: list[str] = []
+
+    if mode != "full":
+        reasons.append(f"Audit mode is '{mode}'; full content verification ('full') is required for training readiness.")
+    if overall_status == STATUS_FAIL:
+        reasons.append("Overall audit status is FAIL.")
+
+    for label, res in (
+        ("splits", split_res),
+        ("processed_npz", proc_res),
+        ("reconciliation", recon_res),
+    ):
+        st = res.get("status")
+        if st == STATUS_SKIPPED:
+            reasons.append(f"Required check '{label}' was SKIPPED.")
+        elif st == STATUS_FAIL:
+            reasons.append(f"Required check '{label}' returned FAIL.")
+
+    if proc_res.get("status") not in (STATUS_SKIPPED, STATUS_FAIL):
+        if proc_res.get("total_discovered", 0) == 0:
+            reasons.append("No processed NPZ files discovered.")
+        if proc_res.get("is_sampled"):
+            reasons.append(
+                f"Processed NPZ audit was sampled ({proc_res.get('cases_inspected')}/{proc_res.get('total_discovered')} inspected)."
+            )
+        if proc_res.get("below_patch_size_cases", 0) > 0:
+            reasons.append(
+                f"{proc_res['below_patch_size_cases']} processed NPZ case(s) have spatial dimensions smaller than configured training patch size."
+            )
+
+    if raw_res.get("status") == STATUS_SKIPPED:
+        reasons.append("Raw dataset audit was SKIPPED (raw-to-processed provenance unverified).")
+    elif raw_res.get("status") == STATUS_FAIL:
+        reasons.append("Raw inventory check returned FAIL.")
+
+    if raw_nifti_res.get("status") == STATUS_SKIPPED:
+        reasons.append("Raw NIfTI geometry/content check was SKIPPED.")
+    else:
+        if raw_nifti_res.get("is_sampled"):
+            reasons.append(
+                f"Raw NIfTI audit was sampled ({raw_nifti_res.get('cases_checked')}/{raw_nifti_res.get('cases_discovered')} inspected)."
+            )
+        if not raw_nifti_res.get("definitive_geometry_certified", False):
+            reasons.append("Raw NIfTI geometry not definitively certified with nibabel backend.")
+
+    ready = len(reasons) == 0
+    return {
+        "status": "READY" if ready else "NOT_READY",
+        "ready": ready,
+        "reasons": reasons,
+    }
+
+
 def render_markdown_report(summary: dict[str, Any]) -> str:
     """Renders human-readable audit_report.md from audit_summary.json payload."""
+    tr = summary["training_readiness"]
+    checks = summary["checks"]
+    proc = checks["processed_npz"]
+    rn = checks["raw_nifti"]
     lines = [
         "# BraTS 2023 Dataset Integrity Audit Report",
         "",
@@ -1633,6 +2087,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         f"- **Git Commit:** `{summary['git_commit']}`",
         f"- **Audit Mode:** `{summary['config']['mode']}`",
         f"- **Overall Status:** **`{summary['overall_status']}`**",
+        f"- **Training Readiness:** **`{tr['status']}`**",
         f"- **Runtime (s):** `{summary['runtime_seconds']:.3f}`",
         "",
         "## Dataset Paths & Configuration",
@@ -1641,6 +2096,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         f"- **Processed Dir:** `{summary['paths']['processed_dir']}`",
         f"- **Splits Manifest:** `{summary['paths']['splits']}`",
         f"- **Output Dir:** `{summary['paths']['output_dir']}`",
+        f"- **Required Training Patch Size:** `{tuple(summary['config']['patch_size'])}`",
         f"- **NIfTI Reader Backend Available:** `{'nibabel' if summary['environment']['has_nibabel'] else 'nifti1_stdlib_fallback'}`",
         "",
         "## Check Status Matrix",
@@ -1648,17 +2104,36 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         "| Check Domain | Status | Key Counts / Notes |",
         "|---|---|---|",
     ]
-    checks = summary["checks"]
     lines.append(f"| Split Manifest (`B1`) | `{checks['splits']['status']}` | total={checks['splits'].get('total', '-')}, counts={checks['splits'].get('counts', '-')} |")
     lines.append(f"| Raw Inventory (`B2`) | `{checks['raw_inventory']['status']}` | total={checks['raw_inventory'].get('total_raw_cases', '-')}, complete={checks['raw_inventory'].get('complete_raw_cases', '-')} |")
-    lines.append(f"| Raw Geometry (`B3`) | `{checks['raw_nifti'].get('geometry_status', checks['raw_nifti']['status'])}` | checked={checks['raw_nifti'].get('cases_checked', '-')} |")
-    lines.append(f"| Raw MRI Content (`B4`) | `{checks['raw_nifti'].get('content_status', checks['raw_nifti']['status'])}` | empty_et={checks['raw_nifti'].get('empty_et_cases', '-')} |")
-    lines.append(f"| Processed NPZ (`B5`) | `{checks['processed_npz']['status']}` | total={checks['processed_npz'].get('total_processed', '-')}, valid={checks['processed_npz'].get('valid_processed', '-')} |")
+    lines.append(f"| Raw Geometry (`B3`) | `{rn.get('geometry_status', rn['status'])}` | inspected={rn.get('cases_checked', '-')}/{rn.get('cases_discovered', '-')}, certified={rn.get('definitive_geometry_certified', False)} |")
+    lines.append(f"| Raw MRI Content (`B4`) | `{rn.get('content_status', rn['status'])}` | valid={rn.get('valid_cases', '-')}, invalid={rn.get('invalid_cases', '-')}, empty_et={rn.get('empty_et_cases', '-')} |")
+    lines.append(f"| Processed NPZ (`B5`) | `{proc['status']}` | discovered={proc.get('total_discovered', '-')}, inspected={proc.get('cases_inspected', '-')}, valid={proc.get('valid_processed', '-')}, invalid={proc.get('invalid_processed', '-')} |")
     lines.append(f"| Cohort Reconciliation (`B6`) | `{checks['reconciliation']['status']}` | union={checks['reconciliation'].get('union_count', '-')} |")
     lines.append(f"| Missing-Modality Audit (`B7`) | `{checks['missing_modality_code']['status']}` | static findings={len(checks['missing_modality_code']['findings'])} |")
     lines.append(f"| Duplicate Content (`B8`) | `{checks['duplicates']['status']}` | matches={len(checks['duplicates'].get('suspicious_matches', []))} |")
     lines.extend(
         [
+            "",
+            "## Training Readiness Assessment",
+            "",
+            f"- **Status:** `{tr['status']}`",
+        ]
+    )
+    if tr["reasons"]:
+        for r in tr["reasons"]:
+            lines.append(f"- Blocking / Limiting Reason: {r}")
+    else:
+        lines.append("- All full-coverage, split, NPZ, and nibabel-certified raw geometry gates passed.")
+
+    lines.extend(
+        [
+            "",
+            "## Verification Boundary & Normalization Notes",
+            "",
+            "- **NIfTI Backend Boundary:** Definitive clinical geometry certification requires `nibabel`. The pure-Python NIfTI-1 fallback reader supports synthetic development tests only and cannot independently certify clinical geometry or full dataset readiness.",
+            "- **Normalization Thresholds:** Heuristic sanity warning thresholds (`|mean| <= {mean_abs_warn}`, `{std_min_warn} <= std <= {std_max_warn}`, `max_abs <= {max_abs_warn}`) check standardized Z-score behavior rather than universal clinical intensity bounds.".format(**summary["config"]["norm_thresholds"]),
+            "- **Raw-to-Processed Numerical Consistency:** Separate pending verification task (not performed by structural/content audit alone).",
             "",
             "## 989 vs. 1,251 Case Discrepancy",
             "",
@@ -1692,9 +2167,22 @@ def run_audit(args: argparse.Namespace) -> int:
 
     raw_dir = Path(args.raw_dir) if args.raw_dir else None
     proc_dir = Path(args.processed_dir) if args.processed_dir else None
-    splits_path = Path(args.splits) if args.splits else (proc_dir / "splits.json" if proc_dir and (proc_dir / "splits.json").exists() else None)
+    splits_explicitly_supplied = args.splits is not None
+    splits_path = (
+        Path(args.splits)
+        if splits_explicitly_supplied
+        else (proc_dir / "splits.json" if proc_dir and (proc_dir / "splits.json").exists() else None)
+    )
 
-    logger.log("INFO", f"Starting dataset audit (mode={args.mode}, has_nibabel={HAS_NIBABEL})")
+    patch_size = tuple(int(x) for x in args.patch_size)
+    norm_thresholds = {
+        "mean_abs_warn": float(args.norm_mean_abs_warn),
+        "std_min_warn": float(args.norm_std_min_warn),
+        "std_max_warn": float(args.norm_std_max_warn),
+        "max_abs_warn": float(args.norm_max_abs_warn),
+    }
+
+    logger.log("INFO", f"Starting dataset audit (mode={args.mode}, has_nibabel={HAS_NIBABEL}, patch_size={patch_size})")
 
     data_issues: list[dict[str, Any]] = []
     geometry_issues: list[dict[str, Any]] = []
@@ -1708,6 +2196,7 @@ def run_audit(args: argparse.Namespace) -> int:
         spacing_atol=args.spacing_atol,
         expected_spacing=tuple(args.expected_spacing),
         max_cases=args.max_cases,
+        require_nibabel=args.require_nibabel,
         geometry_issues=geometry_issues,
         label_issues=label_issues,
         data_issues=data_issues,
@@ -1718,6 +2207,8 @@ def run_audit(args: argparse.Namespace) -> int:
         processed_dir=proc_dir,
         mode=args.mode,
         max_cases=args.max_cases,
+        patch_size=patch_size,
+        norm_thresholds=norm_thresholds,
         hash_duplicates=args.hash_duplicates,
         array_fingerprints=args.array_fingerprints,
         label_issues=label_issues,
@@ -1730,6 +2221,7 @@ def run_audit(args: argparse.Namespace) -> int:
 
     split_res = audit_splits(
         splits_path=splits_path,
+        splits_explicitly_supplied=splits_explicitly_supplied,
         processed_ids=proc_id_set,
         complete_raw_ids=comp_raw_set,
         seed=args.seed,
@@ -1785,9 +2277,22 @@ def run_audit(args: argparse.Namespace) -> int:
     else:
         overall_status = STATUS_PASS
 
-    # Strip large per-case lists from JSON summary (stored in CSVs instead)
+    training_readiness = evaluate_training_readiness(
+        mode=args.mode,
+        overall_status=overall_status,
+        split_res=split_res,
+        raw_res=raw_res,
+        raw_nifti_res=raw_nifti_res,
+        proc_res=proc_res,
+        recon_res=recon_res,
+    )
+
     raw_summary = {k: v for k, v in raw_res.items() if k not in ("inventory_rows", "complete_cases_map", "all_raw_ids")}
-    proc_summary = {k: v for k, v in proc_res.items() if k not in ("inventory_rows", "all_processed_ids", "valid_processed_ids", "invalid_processed_ids", "file_hashes", "array_hashes")}
+    proc_summary = {
+        k: v
+        for k, v in proc_res.items()
+        if k not in ("inventory_rows", "all_processed_ids", "inspected_processed_ids", "uninspected_processed_ids", "valid_processed_ids", "invalid_processed_ids", "below_patch_size_ids", "file_hashes", "array_hashes")
+    }
     recon_summary = {k: v for k, v in recon_res.items() if k != "rows"}
     split_summary = {k: v for k, v in split_res.items() if k not in ("all_manifest_ids", "id_to_split")}
 
@@ -1796,6 +2301,7 @@ def run_audit(args: argparse.Namespace) -> int:
         "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
         "git_commit": get_git_commit(repo_root),
         "overall_status": overall_status,
+        "training_readiness": training_readiness,
         "runtime_seconds": round(runtime_sec, 4),
         "environment": {
             "python": sys.version.split()[0],
@@ -1805,6 +2311,9 @@ def run_audit(args: argparse.Namespace) -> int:
         "config": {
             "mode": args.mode,
             "seed": args.seed,
+            "patch_size": list(patch_size),
+            "norm_thresholds": norm_thresholds,
+            "require_nibabel": args.require_nibabel,
             "expected_counts": {
                 "total": args.expected_total,
                 "train": args.expected_train,
@@ -1836,7 +2345,6 @@ def run_audit(args: argparse.Namespace) -> int:
         },
     }
 
-    # Write required output files
     (out_dir / "audit_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (out_dir / "split_integrity.json").write_text(json.dumps(split_summary, indent=2) + "\n", encoding="utf-8")
     (out_dir / "audit_report.md").write_text(render_markdown_report(summary), encoding="utf-8")
@@ -1848,7 +2356,13 @@ def run_audit(args: argparse.Namespace) -> int:
     )
     write_csv(
         out_dir / "processed_inventory.csv",
-        ["case_id", "file_name", "size_bytes", "image_shape", "label_shape", "image_dtype", "label_dtype", "nan_count", "inf_count", "zero_channels", "fg_voxels", "wt_voxels", "et_voxels", "ch_means", "ch_stds", "sha256", "array_fingerprint", "valid"],
+        [
+            "case_id", "file_name", "size_bytes", "inspected", "image_shape", "label_shape",
+            "image_dtype", "label_dtype", "nan_count", "inf_count", "zero_channels",
+            "constant_channels", "suspicious_norm", "fg_voxels", "bg_zero_frac",
+            "wt_voxels", "et_voxels", "ch_mins", "ch_maxs", "ch_means", "ch_stds",
+            "sha256", "array_fingerprint", "valid",
+        ],
         proc_res.get("inventory_rows", []),
     )
     write_csv(
@@ -1872,7 +2386,7 @@ def run_audit(args: argparse.Namespace) -> int:
         recon_res.get("rows", []),
     )
 
-    logger.log("INFO", f"Audit finished: overall_status={overall_status}, fail={fail_count}, warn={warn_count}, runtime={runtime_sec:.3f}s")
+    logger.log("INFO", f"Audit finished: overall_status={overall_status}, training_readiness={training_readiness['status']}, fail={fail_count}, warn={warn_count}, runtime={runtime_sec:.3f}s")
     logger.write(out_dir / "audit_log.txt")
 
     return EXIT_AUDIT_FAIL if overall_status == STATUS_FAIL else EXIT_OK
@@ -1888,6 +2402,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=str, default="dataset_audit", help="Directory to write audit reports")
     parser.add_argument("--mode", choices=["manifest", "quick", "full"], default="full", help="Audit depth mode")
     parser.add_argument("--seed", type=int, default=42, help="Expected split RNG seed")
+    parser.add_argument("--patch-size", type=int, nargs=3, default=[96, 96, 96], help="Required minimum spatial patch dimensions (D H W)")
+    parser.add_argument("--require-nibabel", action="store_true", help="Fail if production nibabel NIfTI backend is unavailable")
+    parser.add_argument("--norm-mean-abs-warn", type=float, default=1.0, help="Heuristic warning threshold for |foreground mean| on standardized NPZ")
+    parser.add_argument("--norm-std-min-warn", type=float, default=0.2, help="Heuristic warning threshold for minimum foreground std on standardized NPZ")
+    parser.add_argument("--norm-std-max-warn", type=float, default=5.0, help="Heuristic warning threshold for maximum foreground std on standardized NPZ")
+    parser.add_argument("--norm-max-abs-warn", type=float, default=50.0, help="Heuristic warning threshold for max(|intensity|) on standardized NPZ")
     parser.add_argument("--expected-total", type=int, default=989)
     parser.add_argument("--expected-train", type=int, default=692)
     parser.add_argument("--expected-val", type=int, default=98)
@@ -1897,7 +2417,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--expected-spacing", type=float, nargs=3, default=[1.0, 1.0, 1.0])
     parser.add_argument("--hash-duplicates", action="store_true", help="Enable optional streaming SHA-256 duplicate content audit")
     parser.add_argument("--array-fingerprints", action="store_true", help="Enable optional decoded-array fingerprint check in full mode")
-    parser.add_argument("--max-cases", type=int, default=None, help="Optional cap on raw/processed cases inspected (for smoke tests)")
+    parser.add_argument("--max-cases", type=int, default=None, help="Optional cap on raw/processed cases deeply inspected (full inventory still discovered)")
     return parser
 
 
