@@ -40,7 +40,7 @@ python -c "import numpy, nibabel, scipy, torch; print('numpy:', numpy.__version_
 Run the synthetic unit tests locally on the lab Python environment first (verifies `nibabel` backend too):
 
 ```powershell
-python -m unittest tests\test_dataset_audit.py -v
+python -m unittest discover -s tests -p "test_dataset_audit.py" -v
 ```
 
 ---
@@ -132,7 +132,7 @@ python scripts\audit_dataset.py `
   --mode full
 ```
 
-Verify both `overall_status` and `training_readiness` (`READY` vs `NOT_READY`) in `reports\lab_session_01\audit_full\audit_report.md`. Note that **raw-to-processed numerical consistency verification** (comparing raw NIfTI intensities/labels directly against preprocessed `.npz` crops) remains a separate pending verification task outside this structural/content audit.
+Verify both `overall_status` and `training_readiness` (`READY`, `READY_WITH_WARNINGS`, or `NOT_READY`) in `reports\lab_session_01\audit_full\audit_report.md`. If `training_readiness` reports `READY_WITH_WARNINGS` (`requires_manual_review: true`), **manual review of all `WARNING` findings is still required before launching training**. Note that **raw-to-processed numerical consistency verification** (comparing raw NIfTI intensities/labels directly against preprocessed `.npz` crops) remains a separate pending verification task outside this structural/content audit.
 
 *(Optional duplicate check — slower I/O; run only if quick/full indicates suspicious cohort overlaps or time permits):*
 

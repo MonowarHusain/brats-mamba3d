@@ -136,7 +136,7 @@ Source: [results/mcmamba3d_base/latent_alignment.csv](../results/mcmamba3d_base/
 | 15-subset evaluation outputs | `results/mcmamba3d_base/results_15_subsets.{csv,tex}` | **VERIFIED PRESENT** (tracked in Git) |
 | HD95 & qualitative outputs | `results/mcmamba3d_base/{results_hd95.csv,results_hd95.tex,qualitative_slices.npz}` | **VERIFIED PRESENT** (tracked in Git) |
 | Latent alignment matrix | `results/mcmamba3d_base/latent_alignment.csv` | **VERIFIED PRESENT** (tracked in Git) |
-| Thesis figures | `results/mcmamba3d_base/figures/*.{png,pdf}` | **VERIFIED PRESENT** (note: 4 `.pdf` files have uncommitted local modifications) |
+| Thesis figures | `results/mcmamba3d_base/figures/*.{png,pdf}` | **VERIFIED PRESENT** (note: `.gitignore` and these 4 `.pdf` files have pre-existing uncommitted local modifications relative to `archive/pre-v1.1-snapshot`; both committed and working-tree hashes are preserved in [BASELINE_MANIFEST.json](BASELINE_MANIFEST.json)) |
 
 ---
 

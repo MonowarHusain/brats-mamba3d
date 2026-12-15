@@ -32,8 +32,8 @@ Day 02 delivered the cross-platform, read-only BraTS 2023 dataset integrity audi
 
 ## 3. Synthetic Unit Test Results (`tests/test_dataset_audit.py`)
 
-- **Test Runner:** `.venv/bin/python -W default -m unittest tests/test_dataset_audit.py -v`
-- **Results:** **`31` passed, `0` failed, `0` skipped** (0 warnings; includes initial 23 suites updated for `DA-01` + 8 regression suites for `DA-01`–`DA-08`).
+- **Test Runner:** `.venv/bin/python -W default -m unittest discover -s tests -p "test_dataset_audit.py" -v`
+- **Results:** **`33` passed, `0` failed, `0` skipped** in `2.300s` (0 warnings; covers initial suites + `DA-01`–`DA-08` + final corrections `test_34` and `test_35`).
 - **Environment Disclosure (Blockers Documented Honestly):**
   - `pytest`, `nibabel`, and `scipy` are **not installed** in the MacBook Air M5 `.venv`.
   - Consequently, synthetic tests ran via Python's built-in `unittest` runner (`unittest` cases are also `pytest`-compatible on the lab workstation), and synthetic `.nii.gz` geometry/content tests exercised the `nifti1_stdlib_fallback` path. Per `DA-08`, the fallback reader supports synthetic development tests only and **cannot independently certify clinical image geometry or full dataset readiness**; `nibabel` (`--require-nibabel`) is mandatory for definitive lab verification.
@@ -52,6 +52,11 @@ Following independent edge-case review after commit `8bbc151`, the following man
 - **`DA-06` (Limited `--max-cases` coverage):** Decoupled full inventory discovery (`all_processed_ids`, `complete_cases_map`) from `--max-cases` inspection truncation so sampled runs never generate false missing-file reports while marking uninspected cases `NOT VERIFIED` and `training_readiness` `NOT_READY`.
 - **`DA-07` (Normalization checks):** Recorded per-channel `min`/`max`/`mean`/`std`, `bg_zero_frac`, constant non-zero channel failures (`npz_constant_channel`), and configurable heuristic Z-score sanity warnings (`--norm-mean-abs-warn`, `--norm-std-min-warn`, `--norm-std-max-warn`, `--norm-max-abs-warn`).
 - **`DA-08` (Production NIfTI backend boundary):** Added `--require-nibabel` and explicit `definitive_geometry_certified` / `certification_status` reporting so `nifti1_stdlib_fallback` cannot certify clinical geometry or training readiness.
+- **Final Corrections (Post-`6c7498c`):**
+  - **Raw Filename Case-ID Verification:** `audit_raw_inventory` now extracts each recognized NIfTI filename's prefix before its modality/seg suffix and verifies an exact match against the parent `BraTS-GLI-*` directory (`raw_filename_case_id_mismatch` `FAIL`, tracked in `raw_inventory.csv` `filename_mismatch_count`, verified by `test_34`).
+  - **Warning-Gated Training Readiness:** `evaluate_training_readiness` now distinguishes `READY` (`overall_status == PASS`) from `READY_WITH_WARNINGS` (`overall_status == WARNING`, `requires_manual_review = True`) and `NOT_READY`, explicitly requiring manual review of all `WARNING` findings before launching training (`test_35`).
+  - **Baseline Manifest Provenance Distinction:** Updated [docs/BASELINE_MANIFEST.json](../BASELINE_MANIFEST.json) and [docs/BASELINE_REPORT.md](../BASELINE_REPORT.md) preserving original Day 01 working-tree hashes while recording committed `archive/pre-v1.1-snapshot` hashes for the 5 differing files (`.gitignore` and the 4 `results/mcmamba3d_base/figures/*.pdf` files; remaining 23 artifacts match committed hashes identically).
+  - **Lab Test Command:** Updated [docs/LAB_SESSION_01.md](../LAB_SESSION_01.md) to use `python -m unittest discover -s tests -p "test_dataset_audit.py" -v`.
 - **Pending Verification Note:** **Raw-to-processed numerical consistency verification** (comparing raw NIfTI voxel intensities and segmentation labels against cropped/normalized `.npz` tensors) remains a separate pending task.
 
 ---
@@ -64,6 +69,8 @@ Following independent edge-case review after commit `8bbc151`, the following man
   - [docs/LAB_SESSION_01.md](../LAB_SESSION_01.md)
   - [docs/DAILY_REPORTS/DAY_02.md](DAY_02.md)
 - **Modified:**
+  - [docs/BASELINE_MANIFEST.json](../BASELINE_MANIFEST.json)
+  - [docs/BASELINE_REPORT.md](../BASELINE_REPORT.md)
   - [docs/DATASET_PROTOCOL.md](../DATASET_PROTOCOL.md)
   - [docs/KNOWN_ISSUES.md](../KNOWN_ISSUES.md)
   - [docs/RESEARCH_LOG.md](../RESEARCH_LOG.md)
@@ -78,7 +85,8 @@ Following independent edge-case review after commit `8bbc151`, the following man
 2. `815352d` — `test: validate dataset auditor using synthetic fixtures`
 3. `44a402c` — `docs: prepare first research lab execution protocol`
 4. `8bbc151` — `docs: complete day 02 dataset audit tooling`
-5. Follow-up independent audit correction commits (`DA-01`–`DA-08`): auditor hardening, regression tests, and `LAB_SESSION_01.md` / `DAY_02.md` updates.
+5. `006ed1e`, `40f7a32`, `6c7498c` — `DA-01`–`DA-08` auditor hardening, regression tests, and lab documentation updates.
+6. Final corrections (`post-6c7498c`): raw filename case-ID matching, `READY_WITH_WARNINGS` manual review gate, baseline committed-vs-working-tree hash provenance, and `unittest discover` command update.
 
 No remote push was performed.
 

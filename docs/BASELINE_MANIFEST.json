@@ -23,7 +23,10 @@
       "size_bytes": 54,
       "sha256": "c77fbcdc84757d2a229ff362c1b2e2d76882137905b59c95931b55a60b9acfa5",
       "category": "config",
-      "verification_status": "VERIFIED_PRESENT"
+      "verification_status": "VERIFIED_PRESENT",
+      "provenance": "working_tree_modified",
+      "committed_archive_size_bytes": 53,
+      "committed_archive_sha256": "09a983ff082cde01e9042e82a9a8507b2c52a4c0b07957baa24c1cd135008fb3"
     },
     {
       "relative_path": "train.py",
@@ -156,7 +159,10 @@
       "size_bytes": 58245,
       "sha256": "69ea3a6e35170c977cacdacfc990a5c16302fc72e2b653b2bb7fda7cd8ffa46f",
       "category": "figure",
-      "verification_status": "VERIFIED_PRESENT"
+      "verification_status": "VERIFIED_PRESENT",
+      "provenance": "working_tree_modified",
+      "committed_archive_size_bytes": 58245,
+      "committed_archive_sha256": "b5873b758c69535e8dfb4b0536723f7c24efea99ab8e71ba0597c71f2c621ca3"
     },
     {
       "relative_path": "results/mcmamba3d_base/figures/fig_modality_tiers.png",
@@ -170,7 +176,10 @@
       "size_bytes": 26150,
       "sha256": "6acce46754168bd9f0266addfd690ebc785832c50099c08bf180037ed252cba6",
       "category": "figure",
-      "verification_status": "VERIFIED_PRESENT"
+      "verification_status": "VERIFIED_PRESENT",
+      "provenance": "working_tree_modified",
+      "committed_archive_size_bytes": 26150,
+      "committed_archive_sha256": "c6ebc9fda4707f5ca0ba004b237c2f4b64f6fe058a424bd4f1004639e427e9ce"
     },
     {
       "relative_path": "results/mcmamba3d_base/figures/fig_qualitative_overlays.png",
@@ -184,7 +193,10 @@
       "size_bytes": 1647187,
       "sha256": "0833d6b660c469e29a17249ad84f25cc605b213181027353bee3a964c9b9e635",
       "category": "figure",
-      "verification_status": "VERIFIED_PRESENT"
+      "verification_status": "VERIFIED_PRESENT",
+      "provenance": "working_tree_modified",
+      "committed_archive_size_bytes": 1647187,
+      "committed_archive_sha256": "e45d0790824e80a86fff6f902540811b6fa31ce07b42e07356036fe792b2a579"
     },
     {
       "relative_path": "results/mcmamba3d_base/figures/fig_training_curves.png",
@@ -198,7 +210,10 @@
       "size_bytes": 22474,
       "sha256": "482893116a6c1aeec2e8685e35019cad83cbf13620889cfa0f34c7881ad04459",
       "category": "figure",
-      "verification_status": "VERIFIED_PRESENT"
+      "verification_status": "VERIFIED_PRESENT",
+      "provenance": "working_tree_modified",
+      "committed_archive_size_bytes": 22474,
+      "committed_archive_sha256": "33ddda2d41750222c35663f7545a7fd5b2776f81f02e047400735d2d94e3b6eb"
     },
     {
       "relative_path": "reports/hd95_qualitative/hd95_qualitative_log_ep33.tex",
@@ -215,6 +230,18 @@
       "verification_status": "VERIFIED_PRESENT"
     }
   ],
+  "committed_vs_working_tree_provenance": {
+    "note": "Original working-tree SHA-256 hashes recorded on Day 01 are preserved in available_artifacts. Five artifacts differ between the committed archive (archive/pre-v1.1-snapshot @ f3733f1) and the pre-existing local working tree; the remaining 23 artifacts match identically.",
+    "matching_committed_count": 23,
+    "differing_count": 5,
+    "differing_paths": [
+      ".gitignore",
+      "results/mcmamba3d_base/figures/fig_latent_alignment.pdf",
+      "results/mcmamba3d_base/figures/fig_modality_tiers.pdf",
+      "results/mcmamba3d_base/figures/fig_qualitative_overlays.pdf",
+      "results/mcmamba3d_base/figures/fig_training_curves.pdf"
+    ]
+  },
   "unavailable_external_artifacts": [
     {
       "relative_path": "C:\\USER2\\datasets\\BraTS2023_proc\\splits.json",
