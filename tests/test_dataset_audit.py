@@ -601,6 +601,48 @@ class TestDatasetAuditor(unittest.TestCase):
             rc_req, _ = self._run_cli(raw, None, None, self.tmp / "out_req", mode="quick", extra=["--require-nibabel"])
             self.assertEqual(rc_req, ad.EXIT_AUDIT_FAIL)
 
+    def test_34_raw_filename_case_id_mismatch_fails(self) -> None:
+        raw = self.tmp / "raw"
+        cdir = make_valid_raw_case(raw, "BraTS-GLI-00001-000", seed=1)
+        (cdir / "BraTS-GLI-00001-000-t1n.nii.gz").rename(cdir / "BraTS-GLI-99999-000-t1n.nii.gz")
+
+        out = self.tmp / "out"
+        rc, summary = self._run_cli(raw, None, None, out, mode="quick")
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(summary["checks"]["raw_inventory"]["status"], ad.STATUS_FAIL)
+        self.assertEqual(summary["checks"]["raw_inventory"]["filename_mismatch_cases"], ["BraTS-GLI-00001-000"])
+        self.assertEqual(summary["training_readiness"]["status"], "NOT_READY")
+        with (out / "data_integrity_issues.csv").open(encoding="utf-8") as f:
+            issues = list(csv.DictReader(f))
+        self.assertTrue(any(r["check"] == "raw_filename_case_id_mismatch" for r in issues))
+
+    def test_35_ready_with_warnings_requires_manual_review(self) -> None:
+        tr_warn = ad.evaluate_training_readiness(
+            mode="full",
+            overall_status=ad.STATUS_WARNING,
+            split_res={"status": ad.STATUS_PASS},
+            raw_res={"status": ad.STATUS_PASS},
+            raw_nifti_res={"status": ad.STATUS_PASS, "is_sampled": False, "definitive_geometry_certified": True},
+            proc_res={"status": ad.STATUS_WARNING, "total_discovered": 10, "is_sampled": False, "below_patch_size_cases": 0},
+            recon_res={"status": ad.STATUS_PASS},
+        )
+        self.assertEqual(tr_warn["status"], "READY_WITH_WARNINGS")
+        self.assertTrue(tr_warn["ready"])
+        self.assertTrue(tr_warn["requires_manual_review"])
+        self.assertIn("manual review", tr_warn["manual_review_note"].lower())
+
+        tr_ok = ad.evaluate_training_readiness(
+            mode="full",
+            overall_status=ad.STATUS_PASS,
+            split_res={"status": ad.STATUS_PASS},
+            raw_res={"status": ad.STATUS_PASS},
+            raw_nifti_res={"status": ad.STATUS_PASS, "is_sampled": False, "definitive_geometry_certified": True},
+            proc_res={"status": ad.STATUS_PASS, "total_discovered": 10, "is_sampled": False, "below_patch_size_cases": 0},
+            recon_res={"status": ad.STATUS_PASS},
+        )
+        self.assertEqual(tr_ok["status"], "READY")
+        self.assertFalse(tr_ok["requires_manual_review"])
+
 
 if __name__ == "__main__":
     unittest.main()
