@@ -407,20 +407,15 @@ class TestDatasetAuditor(unittest.TestCase):
         for fname in expected_files:
             self.assertTrue((out / fname).exists(), f"Missing output file: {fname}")
 
-    def test_23_unavailable_dataset_directories_skipped_cleanly(self) -> None:
+    def test_23_omitted_optional_inputs_skipped_not_ready(self) -> None:
         out = self.tmp / "out"
-        rc, summary = self._run_cli(
-            self.tmp / "nonexistent_raw",
-            self.tmp / "nonexistent_proc",
-            self.tmp / "nonexistent_splits.json",
-            out,
-            mode="full",
-        )
+        rc, summary = self._run_cli(None, None, None, out, mode="full")
         self.assertEqual(rc, ad.EXIT_OK)
         self.assertEqual(summary["overall_status"], ad.STATUS_SKIPPED)
         self.assertEqual(summary["checks"]["splits"]["status"], ad.STATUS_SKIPPED)
         self.assertEqual(summary["checks"]["raw_inventory"]["status"], ad.STATUS_SKIPPED)
         self.assertEqual(summary["checks"]["processed_npz"]["status"], ad.STATUS_SKIPPED)
+        self.assertEqual(summary["training_readiness"]["status"], "NOT_READY")
 
     def test_25_read_only_operation_and_optional_duplicate_hashing(self) -> None:
         raw = self.tmp / "raw"
@@ -429,14 +424,8 @@ class TestDatasetAuditor(unittest.TestCase):
         p1 = make_valid_npz(proc, "BraTS-GLI-00001-000", seed=10)
         p2 = proc / "BraTS-GLI-00002-000.npz"
         shutil.copy2(p1, p2)  # Identical NPZ across splits to test B8
-        sp = proc / "splits.json"
-        sp.write_text(json.dumps({
-            "train": ["BraTS-GLI-00001-000"],
-            "val": ["BraTS-GLI-00002-000"],
-            "test": ["BraTS-GLI-00001-000"],  # Also test wait: keep valid distinct test ID? No, test dup hash only
-        }), encoding="utf-8")
-        # Fix test partition so only B8 duplicate warning triggers cleanly
         make_valid_npz(proc, "BraTS-GLI-00003-000", seed=30)
+        sp = proc / "splits.json"
         sp.write_text(json.dumps({
             "train": ["BraTS-GLI-00001-000"],
             "val": ["BraTS-GLI-00002-000"],
@@ -466,6 +455,151 @@ class TestDatasetAuditor(unittest.TestCase):
             for p in tracked if p.is_file()
         }
         self.assertEqual(before, after, "Auditor modified input files or timestamps!")
+
+    def test_26_explicit_nonexistent_paths_fail(self) -> None:
+        out = self.tmp / "out"
+        rc, summary = self._run_cli(
+            self.tmp / "nonexistent_raw",
+            self.tmp / "nonexistent_proc",
+            self.tmp / "nonexistent_splits.json",
+            out,
+            mode="full",
+        )
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(summary["overall_status"], ad.STATUS_FAIL)
+        self.assertEqual(summary["checks"]["splits"]["status"], ad.STATUS_FAIL)
+        self.assertEqual(summary["checks"]["raw_inventory"]["status"], ad.STATUS_FAIL)
+        self.assertEqual(summary["checks"]["processed_npz"]["status"], ad.STATUS_FAIL)
+        self.assertEqual(summary["training_readiness"]["status"], "NOT_READY")
+
+    def test_27_empty_dataset_directories_fail(self) -> None:
+        raw = self.tmp / "empty_raw"
+        proc = self.tmp / "empty_proc"
+        raw.mkdir()
+        proc.mkdir()
+        out = self.tmp / "out"
+        rc, summary = self._run_cli(raw, proc, None, out, mode="full")
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(summary["checks"]["raw_inventory"]["status"], ad.STATUS_FAIL)
+        self.assertEqual(summary["checks"]["processed_npz"]["status"], ad.STATUS_FAIL)
+        self.assertEqual(summary["training_readiness"]["status"], "NOT_READY")
+
+    def test_28_invalid_training_dimensions_configurable_patch_size(self) -> None:
+        proc = self.tmp / "proc"
+        make_valid_npz(proc, "BraTS-GLI-00001-000", shape=(64, 96, 96), seed=1)
+        out1 = self.tmp / "out1"
+        rc1, s1 = self._run_cli(None, proc, None, out1, mode="full")
+        self.assertEqual(rc1, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(s1["checks"]["processed_npz"]["below_patch_size_cases"], 1)
+        self.assertEqual(s1["training_readiness"]["status"], "NOT_READY")
+
+        out2 = self.tmp / "out2"
+        rc2, s2 = self._run_cli(None, proc, None, out2, mode="full", extra=["--patch-size", "64", "96", "96"])
+        self.assertEqual(rc2, ad.EXIT_OK)
+        self.assertEqual(s2["checks"]["processed_npz"]["below_patch_size_cases"], 0)
+
+    def test_29_fractional_raw_segmentation_labels_rejected(self) -> None:
+        raw = self.tmp / "raw"
+        cdir = make_valid_raw_case(raw, "BraTS-GLI-00001-000", seed=1)
+        seg_frac = np.zeros((12, 12, 12), dtype=np.float32)
+        seg_frac[4:7, 4:7, 4:7] = 1.5  # Fractional label must not be truncated to 1
+        write_synthetic_nifti1_gz(cdir / "BraTS-GLI-00001-000-seg.nii.gz", seg_frac)
+
+        out = self.tmp / "out"
+        rc, summary = self._run_cli(raw, None, None, out, mode="full")
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(summary["checks"]["raw_nifti"]["content_status"], ad.STATUS_FAIL)
+        with (out / "label_issues.csv").open(encoding="utf-8") as f:
+            lbl_rows = list(csv.DictReader(f))
+        self.assertTrue(any(r["issue_type"] == "fractional_raw_label" for r in lbl_rows))
+
+    def test_30_non_finite_raw_seg_no_crash_and_continues(self) -> None:
+        raw = self.tmp / "raw"
+        c1 = make_valid_raw_case(raw, "BraTS-GLI-00001-000", seed=1)
+        make_valid_raw_case(raw, "BraTS-GLI-00002-000", seed=2)
+        seg_bad = np.zeros((12, 12, 12), dtype=np.float32)
+        seg_bad[4:6, 4:6, 4:6] = 2.0
+        seg_bad[5, 5, 5] = np.nan
+        seg_bad[6, 6, 6] = np.inf
+        write_synthetic_nifti1_gz(c1 / "BraTS-GLI-00001-000-seg.nii.gz", seg_bad)
+
+        out = self.tmp / "out"
+        rc, summary = self._run_cli(raw, None, None, out, mode="full")
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(summary["checks"]["raw_nifti"]["cases_checked"], 2)
+        self.assertEqual(summary["checks"]["raw_nifti"]["invalid_cases"], 1)
+        self.assertEqual(summary["checks"]["raw_nifti"]["valid_cases"], 1)
+        with (out / "label_issues.csv").open(encoding="utf-8") as f:
+            lbl_rows = list(csv.DictReader(f))
+        self.assertTrue(any(r["issue_type"] == "non_finite_seg" and r["case_id"] == "BraTS-GLI-00001-000" for r in lbl_rows))
+        self.assertTrue((out / "audit_report.md").exists())
+        self.assertTrue((out / "audit_log.txt").exists())
+
+    def test_31_limited_max_cases_coverage_no_false_missing_files(self) -> None:
+        cids = [f"BraTS-GLI-{i:05d}-000" for i in range(1, 5)]
+        splits = {"train": cids[:2], "val": [cids[2]], "test": [cids[3]]}
+        proc = self.tmp / "proc"
+        for i, cid in enumerate(cids):
+            make_valid_npz(proc, cid, shape=(96, 96, 96), seed=i)
+        sp = proc / "splits.json"
+        sp.write_text(json.dumps(splits), encoding="utf-8")
+
+        out = self.tmp / "out"
+        rc, summary = self._run_cli(
+            None, proc, sp, out, mode="full",
+            extra=["--max-cases", "2", "--expected-total", "4", "--expected-train", "2", "--expected-val", "1", "--expected-test", "1"],
+        )
+        self.assertEqual(rc, ad.EXIT_OK)
+        self.assertEqual(summary["checks"]["splits"]["missing_processed_files"], [])
+        self.assertEqual(summary["checks"]["processed_npz"]["total_discovered"], 4)
+        self.assertEqual(summary["checks"]["processed_npz"]["cases_inspected"], 2)
+        self.assertEqual(summary["checks"]["processed_npz"]["cases_uninspected"], 2)
+        self.assertTrue(summary["checks"]["processed_npz"]["is_sampled"])
+        self.assertEqual(summary["training_readiness"]["status"], "NOT_READY")
+        with (out / "cohort_reconciliation.csv").open(encoding="utf-8") as f:
+            rec_rows = {r["case_id"]: r for r in csv.DictReader(f)}
+        self.assertEqual(rec_rows[cids[3]]["processed_valid"], ad.STATUS_NOT_VERIFIED)
+
+    def test_32_constant_channel_and_suspicious_normalization_thresholds(self) -> None:
+        proc_const = self.tmp / "proc_const"
+        p_const = make_valid_npz(proc_const, "BraTS-GLI-00001-000", seed=1)
+        with np.load(p_const, allow_pickle=False) as d:
+            img = d["image"].copy()
+            lbl = d["label"].copy()
+        img[2] = np.float16(3.5)  # Constant non-zero channel
+        np.savez(p_const, image=img, label=lbl)
+        rc_c, s_c = self._run_cli(None, proc_const, None, self.tmp / "out_c", mode="full")
+        self.assertEqual(rc_c, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(s_c["checks"]["processed_npz"]["constant_channel_cases"], 1)
+
+        proc_norm = self.tmp / "proc_norm"
+        p_norm = make_valid_npz(proc_norm, "BraTS-GLI-00001-000", seed=2)
+        with np.load(p_norm, allow_pickle=False) as d:
+            img2 = d["image"].copy()
+            lbl2 = d["label"].copy()
+        img2[0, 8:-8, 8:-8, 8:-8] = img2[0, 8:-8, 8:-8, 8:-8] + np.float16(4.0)  # Shifted mean ~4.0
+        np.savez(p_norm, image=img2, label=lbl2)
+        rc_n1, s_n1 = self._run_cli(None, proc_norm, None, self.tmp / "out_n1", mode="full")
+        self.assertEqual(rc_n1, ad.EXIT_OK)
+        self.assertEqual(s_n1["overall_status"], ad.STATUS_WARNING)
+        self.assertEqual(s_n1["checks"]["processed_npz"]["suspicious_norm_cases"], 1)
+
+        rc_n2, s_n2 = self._run_cli(None, proc_norm, None, self.tmp / "out_n2", mode="full", extra=["--norm-mean-abs-warn", "10.0"])
+        self.assertEqual(rc_n2, ad.EXIT_OK)
+        self.assertEqual(s_n2["checks"]["processed_npz"]["suspicious_norm_cases"], 0)
+
+    def test_33_nifti_backend_certification_boundary(self) -> None:
+        raw = self.tmp / "raw"
+        make_valid_raw_case(raw, "BraTS-GLI-00001-000", seed=1)
+        out = self.tmp / "out"
+        rc, summary = self._run_cli(raw, None, None, out, mode="quick")
+        self.assertEqual(rc, ad.EXIT_OK)
+        if not ad.HAS_NIBABEL:
+            self.assertFalse(summary["checks"]["raw_nifti"]["definitive_geometry_certified"])
+            self.assertEqual(summary["checks"]["raw_nifti"]["certification_status"], ad.STATUS_NOT_VERIFIED)
+            self.assertEqual(summary["training_readiness"]["status"], "NOT_READY")
+            rc_req, _ = self._run_cli(raw, None, None, self.tmp / "out_req", mode="quick", extra=["--require-nibabel"])
+            self.assertEqual(rc_req, ad.EXIT_AUDIT_FAIL)
 
 
 if __name__ == "__main__":
