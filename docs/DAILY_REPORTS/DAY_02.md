@@ -33,11 +33,26 @@ Day 02 delivered the cross-platform, read-only BraTS 2023 dataset integrity audi
 ## 3. Synthetic Unit Test Results (`tests/test_dataset_audit.py`)
 
 - **Test Runner:** `.venv/bin/python -W default -m unittest tests/test_dataset_audit.py -v`
-- **Results:** **`23` passed, `0` failed, `0` skipped** (0 warnings).
+- **Results:** **`31` passed, `0` failed, `0` skipped** (0 warnings; includes initial 23 suites updated for `DA-01` + 8 regression suites for `DA-01`–`DA-08`).
 - **Environment Disclosure (Blockers Documented Honestly):**
   - `pytest`, `nibabel`, and `scipy` are **not installed** in the MacBook Air M5 `.venv`.
-  - Consequently, synthetic tests ran via Python's built-in `unittest` runner (`unittest` cases are also `pytest`-compatible on the lab workstation), and synthetic `.nii.gz` geometry/content tests exercised the `nifti1_stdlib_fallback` path. The `nibabel` code path inside `read_nifti()` will be exercised during Lab Session 01 on Windows (`python -m unittest tests\test_dataset_audit.py -v`).
+  - Consequently, synthetic tests ran via Python's built-in `unittest` runner (`unittest` cases are also `pytest`-compatible on the lab workstation), and synthetic `.nii.gz` geometry/content tests exercised the `nifti1_stdlib_fallback` path. Per `DA-08`, the fallback reader supports synthetic development tests only and **cannot independently certify clinical image geometry or full dataset readiness**; `nibabel` (`--require-nibabel`) is mandatory for definitive lab verification.
 - **Verification Boundary:** Synthetic test passes verify the **auditor implementation only**. They do **not** verify the actual BraTS 2023 dataset.
+
+---
+
+## 3A. Independent Audit Corrections Applied (`DA-01`–`DA-08`)
+
+Following independent edge-case review after commit `8bbc151`, the following mandatory corrections were implemented in [scripts/audit_dataset.py](../../scripts/audit_dataset.py) and covered by regression tests in [tests/test_dataset_audit.py](../../tests/test_dataset_audit.py):
+
+- **`DA-01` (Missing required paths & training readiness):** Explicitly supplied nonexistent `--raw-dir`, `--processed-dir`, or `--splits` paths now fail (`FAIL`, exit code `2`) instead of silently skipping; intentionally omitted optional inputs (`None`) remain `SKIPPED`. Added explicit `training_readiness` (`READY` / `NOT_READY`) so skipped, sampled, failed, or fallback-NIfTI runs never imply training readiness.
+- **`DA-02` (Empty datasets):** Supplied raw or processed directories with zero discoverable cases now fail integrity verification (`empty_raw_dataset` / `empty_processed_dataset`).
+- **`DA-03` (Invalid training dimensions):** Processed spatial dims smaller than configurable `--patch-size` (default `(96, 96, 96)`) now fail (`npz_below_patch_size`) and mark `training_readiness` as `NOT_READY`.
+- **`DA-04` & `DA-05` (Fractional & non-finite segmentation labels):** Added `validate_segmentation_values()` to inspect finite values before integer conversion, rejecting fractional labels (e.g., `1.5`), `NaN`, and `Inf` without unsafe truncation or crashes, while continuing across remaining cases and emitting all 10 reports.
+- **`DA-06` (Limited `--max-cases` coverage):** Decoupled full inventory discovery (`all_processed_ids`, `complete_cases_map`) from `--max-cases` inspection truncation so sampled runs never generate false missing-file reports while marking uninspected cases `NOT VERIFIED` and `training_readiness` `NOT_READY`.
+- **`DA-07` (Normalization checks):** Recorded per-channel `min`/`max`/`mean`/`std`, `bg_zero_frac`, constant non-zero channel failures (`npz_constant_channel`), and configurable heuristic Z-score sanity warnings (`--norm-mean-abs-warn`, `--norm-std-min-warn`, `--norm-std-max-warn`, `--norm-max-abs-warn`).
+- **`DA-08` (Production NIfTI backend boundary):** Added `--require-nibabel` and explicit `definitive_geometry_certified` / `certification_status` reporting so `nifti1_stdlib_fallback` cannot certify clinical geometry or training readiness.
+- **Pending Verification Note:** **Raw-to-processed numerical consistency verification** (comparing raw NIfTI voxel intensities and segmentation labels against cropped/normalized `.npz` tensors) remains a separate pending task.
 
 ---
 
@@ -62,7 +77,8 @@ Day 02 delivered the cross-platform, read-only BraTS 2023 dataset integrity audi
 1. `0f5b72b` — `feat: implement read-only dataset integrity auditor`
 2. `815352d` — `test: validate dataset auditor using synthetic fixtures`
 3. `44a402c` — `docs: prepare first research lab execution protocol`
-4. *(Current commit)* — `docs: complete day 02 dataset audit tooling`
+4. `8bbc151` — `docs: complete day 02 dataset audit tooling`
+5. Follow-up independent audit correction commits (`DA-01`–`DA-08`): auditor hardening, regression tests, and `LAB_SESSION_01.md` / `DAY_02.md` updates.
 
 No remote push was performed.
 

@@ -110,10 +110,12 @@ python scripts\audit_dataset.py `
   --processed-dir "$ProcDir" `
   --splits "$ProcDir\splits.json" `
   --output-dir "reports\lab_session_01\audit_quick" `
+  --patch-size 96 96 96 `
+  --require-nibabel `
   --mode quick
 ```
 
-Inspect `reports\lab_session_01\audit_quick\audit_report.md` and `cohort_reconciliation.csv` before proceeding to full content scanning.
+Inspect `reports\lab_session_01\audit_quick\audit_report.md` and `cohort_reconciliation.csv` before proceeding to full content scanning. Note that `--require-nibabel` enforces production `nibabel` geometry verification (never the synthetic fallback reader).
 
 ---
 
@@ -125,8 +127,12 @@ python scripts\audit_dataset.py `
   --processed-dir "$ProcDir" `
   --splits "$ProcDir\splits.json" `
   --output-dir "reports\lab_session_01\audit_full" `
+  --patch-size 96 96 96 `
+  --require-nibabel `
   --mode full
 ```
+
+Verify both `overall_status` and `training_readiness` (`READY` vs `NOT_READY`) in `reports\lab_session_01\audit_full\audit_report.md`. Note that **raw-to-processed numerical consistency verification** (comparing raw NIfTI intensities/labels directly against preprocessed `.npz` crops) remains a separate pending verification task outside this structural/content audit.
 
 *(Optional duplicate check — slower I/O; run only if quick/full indicates suspicious cohort overlaps or time permits):*
 
