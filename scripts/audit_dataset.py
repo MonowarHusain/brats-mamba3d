@@ -338,15 +338,23 @@ def validate_segmentation_values(
     }
 
 
+def classify_raw_filename_with_prefix(filename: str) -> tuple[str | None, str | None]:
+    """Classifies a raw NIfTI filename and extracts its prefix before the matched suffix."""
+    flow = filename.lower()
+    for suf in SEG_ALIASES:
+        if flow.endswith(suf):
+            return "seg", filename[: len(filename) - len(suf)]
+    for mod_key, suffixes in MOD_RULES:
+        for suf in suffixes:
+            if flow.endswith(suf):
+                return mod_key, filename[: len(filename) - len(suf)]
+    return None, None
+
+
 def classify_raw_filename(filename: str) -> str | None:
     """Classifies a raw NIfTI filename using exact data/preprocess_brats23.py rules."""
-    flow = filename.lower()
-    if flow.endswith(SEG_ALIASES):
-        return "seg"
-    for mod_key, suffixes in MOD_RULES:
-        if flow.endswith(suffixes):
-            return mod_key
-    return None
+    key, _ = classify_raw_filename_with_prefix(filename)
+    return key
 
 
 def audit_splits(
@@ -692,6 +700,7 @@ def audit_raw_inventory(
     case_dirs: dict[str, set[Path]] = defaultdict(set)
     unrecognized_in_case: dict[str, list[str]] = defaultdict(list)
     empty_files: dict[str, list[str]] = defaultdict(list)
+    filename_mismatches: dict[str, list[str]] = defaultdict(list)
     non_gli_dirs: list[str] = []
     non_gli_files: list[str] = []
 
@@ -745,16 +754,31 @@ def audit_raw_inventory(
                     }
                 )
 
-            key = classify_raw_filename(fname)
+            key, fname_case_prefix = classify_raw_filename_with_prefix(fname)
             if key is None:
                 unrecognized_in_case[case_id].append(fname)
             else:
                 case_files[case_id][key].append(fpath)
+                if fname_case_prefix != case_id:
+                    filename_mismatches[case_id].append(f"{fname} (prefix='{fname_case_prefix}' != dir='{case_id}')")
+                    issues.append(
+                        {
+                            "category": "raw_inventory",
+                            "case_id": case_id,
+                            "severity": STATUS_FAIL,
+                            "check": "raw_filename_case_id_mismatch",
+                            "detail": (
+                                f"Recognized raw {key} file '{fname}' has case prefix '{fname_case_prefix}' "
+                                f"which does not match parent case directory '{case_id}'."
+                            ),
+                        }
+                    )
 
     inventory_rows: list[dict[str, Any]] = []
     complete_cases: dict[str, dict[str, Path]] = {}
     incomplete_case_ids: list[str] = []
     duplicate_mod_cases: list[str] = []
+    filename_mismatch_cases: list[str] = []
     status = STATUS_PASS
 
     all_case_ids = sorted(set(case_files.keys()) | set(unrecognized_in_case.keys()) | set(empty_files.keys()))
@@ -775,6 +799,7 @@ def audit_raw_inventory(
         dups = [k for k in ALL_RAW_KEYS if len(fmap[k]) > 1]
         unrec = unrecognized_in_case.get(cid, [])
         empties = empty_files.get(cid, [])
+        mismatches = filename_mismatches.get(cid, [])
         dirs = sorted(str(d) for d in case_dirs[cid])
 
         if not is_valid_case_name(cid):
@@ -828,8 +853,10 @@ def audit_raw_inventory(
                 }
             )
 
-        if empties:
+        if empties or mismatches:
             status = STATUS_FAIL
+        if mismatches:
+            filename_mismatch_cases.append(cid)
 
         if unrec:
             if status == STATUS_PASS:
@@ -844,7 +871,7 @@ def audit_raw_inventory(
                 }
             )
 
-        is_complete = (len(missing) == 0) and (len(empties) == 0)
+        is_complete = (len(missing) == 0) and (len(empties) == 0) and (len(mismatches) == 0)
         if is_complete:
             # Take sorted first path deterministically if duplicate exists (dup already flagged FAIL)
             complete_cases[cid] = {k: sorted(fmap[k])[0] for k in ALL_RAW_KEYS}
@@ -860,6 +887,7 @@ def audit_raw_inventory(
                 "has_seg": int(len(fmap["seg"]) > 0),
                 "is_complete": int(is_complete),
                 "duplicate_keys": ";".join(dups),
+                "filename_mismatch_count": len(mismatches),
                 "unrecognized_count": len(unrec),
                 "empty_file_count": len(empties),
                 "dir_count": len(dirs),
@@ -870,7 +898,8 @@ def audit_raw_inventory(
     logger.log(
         status,
         f"Raw inventory completed: total_cases={len(all_case_ids)}, complete={len(complete_cases)}, "
-        f"incomplete={len(incomplete_case_ids)}, duplicate_mod_cases={len(duplicate_mod_cases)}, non_gli_files={len(non_gli_files)}",
+        f"incomplete={len(incomplete_case_ids)}, duplicate_mod_cases={len(duplicate_mod_cases)}, "
+        f"filename_mismatch_cases={len(filename_mismatch_cases)}, non_gli_files={len(non_gli_files)}",
     )
     return {
         "status": status,
@@ -879,6 +908,7 @@ def audit_raw_inventory(
         "complete_raw_cases": len(complete_cases),
         "incomplete_raw_cases": incomplete_case_ids,
         "duplicate_mod_cases": duplicate_mod_cases,
+        "filename_mismatch_cases": filename_mismatch_cases,
         "non_gli_file_count": len(non_gli_files),
         "non_gli_dir_count": len(non_gli_dirs),
         "inventory_rows": inventory_rows,
@@ -2067,9 +2097,24 @@ def evaluate_training_readiness(
             reasons.append("Raw NIfTI geometry not definitively certified with nibabel backend.")
 
     ready = len(reasons) == 0
+    if not ready:
+        tr_status = "NOT_READY"
+        requires_manual_review = True
+        manual_review_note = "Training readiness gates failed or remain incomplete; resolve blocking reasons before training."
+    elif overall_status == STATUS_WARNING:
+        tr_status = "READY_WITH_WARNINGS"
+        requires_manual_review = True
+        manual_review_note = "Audit passed blocking checks with WARNINGs; manual review of all WARNING findings is required before launching training."
+    else:
+        tr_status = "READY"
+        requires_manual_review = False
+        manual_review_note = ""
+
     return {
-        "status": "READY" if ready else "NOT_READY",
+        "status": tr_status,
         "ready": ready,
+        "requires_manual_review": requires_manual_review,
+        "manual_review_note": manual_review_note,
         "reasons": reasons,
     }
 
@@ -2118,11 +2163,16 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             "## Training Readiness Assessment",
             "",
             f"- **Status:** `{tr['status']}`",
+            f"- **Requires Manual Review Before Training:** `{tr['requires_manual_review']}`",
         ]
     )
+    if tr.get("manual_review_note"):
+        lines.append(f"- **Review Requirement:** {tr['manual_review_note']}")
     if tr["reasons"]:
         for r in tr["reasons"]:
             lines.append(f"- Blocking / Limiting Reason: {r}")
+    elif tr["status"] == "READY_WITH_WARNINGS":
+        lines.append("- Blocking gates passed, but WARNING findings require manual inspection prior to training.")
     else:
         lines.append("- All full-coverage, split, NPZ, and nibabel-certified raw geometry gates passed.")
 
@@ -2351,7 +2401,7 @@ def run_audit(args: argparse.Namespace) -> int:
 
     write_csv(
         out_dir / "raw_inventory.csv",
-        ["case_id", "subject_prefix", "has_t1", "has_t1c", "has_t2", "has_flair", "has_seg", "is_complete", "duplicate_keys", "unrecognized_count", "empty_file_count", "dir_count", "case_dir"],
+        ["case_id", "subject_prefix", "has_t1", "has_t1c", "has_t2", "has_flair", "has_seg", "is_complete", "duplicate_keys", "filename_mismatch_count", "unrecognized_count", "empty_file_count", "dir_count", "case_dir"],
         raw_res.get("inventory_rows", []),
     )
     write_csv(
