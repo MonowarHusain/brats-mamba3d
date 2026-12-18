@@ -701,10 +701,16 @@ def audit_raw_inventory(
     unrecognized_in_case: dict[str, list[str]] = defaultdict(list)
     empty_files: dict[str, list[str]] = defaultdict(list)
     filename_mismatches: dict[str, list[str]] = defaultdict(list)
+    nested_modality_dirs: dict[str, set[str]] = defaultdict(set)
+    case_roots: dict[str, set[Path]] = defaultdict(set)
     non_gli_dirs: list[str] = []
     non_gli_files: list[str] = []
 
-    for root_str, subdirs, files in os.walk(str(raw_dir)):
+    def walk_error(exc: OSError) -> None:
+        issues.append(dict(category="raw_inventory", case_id="-", severity=STATUS_FAIL,
+                           check="raw_walk_error", detail=str(exc)))
+
+    for root_str, subdirs, files in os.walk(str(raw_dir), onerror=walk_error):
         root_path = Path(root_str)
         rel_parts = root_path.relative_to(raw_dir).parts if root_path != raw_dir else ()
         gli_parts = [p for p in rel_parts if p.startswith("BraTS-GLI-")]
@@ -715,7 +721,17 @@ def audit_raw_inventory(
                 non_gli_dirs.append(str(root_path))
             continue
 
-        case_id = gli_parts[-1]
+        strict_parts = [p for p in rel_parts if is_valid_case_name(p)]
+        case_id = strict_parts[0] if strict_parts else gli_parts[0]
+        case_pos = rel_parts.index(case_id)
+        case_roots[case_id].add(raw_dir.joinpath(*rel_parts[:case_pos + 1]))
+        _ = case_files[case_id]
+        if len(strict_parts) > 1:
+            issues.append(dict(category="raw_inventory", case_id=case_id, severity=STATUS_FAIL,
+                               check="nested_patient_id", detail=f"Multiple patient IDs in path: {root_path}"))
+        for idx, part in enumerate(rel_parts[case_pos + 1:], start=case_pos + 1):
+            if part.lower().endswith((".nii", ".nii.gz")):
+                nested_modality_dirs[case_id].add(str(raw_dir.joinpath(*rel_parts[:idx + 1])))
         if not files:
             if not subdirs:
                 _ = case_files[case_id]
@@ -801,6 +817,17 @@ def audit_raw_inventory(
         empties = empty_files.get(cid, [])
         mismatches = filename_mismatches.get(cid, [])
         dirs = sorted(str(d) for d in case_dirs[cid])
+        nested = sorted(nested_modality_dirs.get(cid, []))
+        roots = sorted(str(d) for d in case_roots[cid])
+        if nested:
+            status = STATUS_FAIL
+            issues.append(dict(category="raw_inventory", case_id=cid, severity=STATUS_FAIL,
+                               check="nested_modality_identity_unverified",
+                               detail=f"Modality-named directories require independent source identity verification: {nested}"))
+        if len(roots) != 1:
+            status = STATUS_FAIL
+            issues.append(dict(category="raw_inventory", case_id=cid, severity=STATUS_FAIL,
+                               check="duplicate_patient_roots", detail=f"Ambiguous patient roots: {roots}"))
 
         if not is_valid_case_name(cid):
             status = STATUS_WARNING if status == STATUS_PASS else status
@@ -871,10 +898,11 @@ def audit_raw_inventory(
                 }
             )
 
-        is_complete = (len(missing) == 0) and (len(empties) == 0) and (len(mismatches) == 0)
+        is_complete = not (missing or empties or mismatches or nested or dups) and len(roots) == 1
         if is_complete:
-            # Take sorted first path deterministically if duplicate exists (dup already flagged FAIL)
             complete_cases[cid] = {k: sorted(fmap[k])[0] for k in ALL_RAW_KEYS}
+        elif cid not in incomplete_case_ids:
+            incomplete_case_ids.append(cid)
 
         inventory_rows.append(
             {
@@ -891,10 +919,13 @@ def audit_raw_inventory(
                 "unrecognized_count": len(unrec),
                 "empty_file_count": len(empties),
                 "dir_count": len(dirs),
-                "case_dir": dirs[0] if dirs else "",
+                "case_dir": roots[0] if roots else "",
+                "nested_modality_dir_count": len(nested),
             }
         )
 
+    if any(i.get("category") == "raw_inventory" and i.get("severity") == STATUS_FAIL for i in issues):
+        status = STATUS_FAIL
     logger.log(
         status,
         f"Raw inventory completed: total_cases={len(all_case_ids)}, complete={len(complete_cases)}, "
@@ -909,6 +940,7 @@ def audit_raw_inventory(
         "incomplete_raw_cases": incomplete_case_ids,
         "duplicate_mod_cases": duplicate_mod_cases,
         "filename_mismatch_cases": filename_mismatch_cases,
+        "nested_modality_case_ids": sorted(nested_modality_dirs),
         "non_gli_file_count": len(non_gli_files),
         "non_gli_dir_count": len(non_gli_dirs),
         "inventory_rows": inventory_rows,
@@ -986,7 +1018,9 @@ def audit_raw_nifti_content_and_geometry(
             }
         )
 
-    for cid in case_ids:
+    for index, cid in enumerate(case_ids, 1):
+        if load_data and (index == 1 or index % 50 == 0 or index == len(case_ids)):
+            print(f"Raw full audit: case {index}/{len(case_ids)}", flush=True)
         fmap = complete_cases[cid]
         ref_meta: dict[str, Any] | None = None
         case_ok = True
@@ -1288,6 +1322,7 @@ def audit_processed_npz(
     label_issues: list[dict[str, Any]],
     data_issues: list[dict[str, Any]],
     logger: AuditLogger,
+    include_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Validates processed NPZ files one-by-one using allow_pickle=False."""
     if processed_dir is None:
@@ -1317,7 +1352,8 @@ def audit_processed_npz(
         )
         return {"status": STATUS_FAIL, "path": str(processed_dir), "reason": "not a directory"}
 
-    all_npz_files = sorted(processed_dir.glob("*.npz"))
+    all_npz_files = sorted(p for p in processed_dir.glob("*.npz")
+                           if include_ids is None or p.stem in include_ids)
     if len(all_npz_files) == 0:
         data_issues.append(
             {
@@ -1385,7 +1421,9 @@ def audit_processed_npz(
             }
         )
 
-    for npz_path in inspected_files:
+    for index, npz_path in enumerate(inspected_files, 1):
+        if load_arrays and (index == 1 or index % 50 == 0 or index == len(inspected_files)):
+            print(f"Processed full audit: case {index}/{len(inspected_files)}", flush=True)
         cid = npz_path.stem
         inspected_ids.append(cid)
         file_sha = sha256_file(npz_path) if hash_duplicates else ""
@@ -1817,6 +1855,14 @@ def reconcile_cohort(
     if manifest_missing_proc:
         status = STATUS_FAIL
 
+    manifest_missing_complete_raw = sorted(manifest_all - raw_complete) if raw_available and split_available else []
+    if manifest_missing_complete_raw:
+        status = STATUS_FAIL
+        for cid in manifest_missing_complete_raw:
+            issues.append(dict(category="cohort_reconciliation", case_id=cid, severity=STATUS_FAIL,
+                               check="manifest_missing_complete_raw",
+                               detail="Manifest case lacks a complete identity-verified raw case."))
+
     for cid in union_ids:
         in_raw = cid in raw_all
         in_raw_comp = cid in raw_complete
@@ -1898,6 +1944,7 @@ def reconcile_cohort(
         "processed_missing_raw": proc_missing_raw,
         "processed_missing_manifest": proc_missing_manifest,
         "manifest_missing_processed": manifest_missing_proc,
+        "manifest_missing_complete_raw": manifest_missing_complete_raw,
         "multi_session_subjects": sorted([s for s, c in subj_counter.items() if c > 1]),
         "discrepancy_989_vs_1251": {
             "status": discrepancy_status,
@@ -2131,6 +2178,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         f"- **Timestamp:** `{summary['timestamp']}`",
         f"- **Git Commit:** `{summary['git_commit']}`",
         f"- **Audit Mode:** `{summary['config']['mode']}`",
+        f"- **Audit Scope:** `{summary['config']['scope']}` (status/readiness apply only to this scope)",
         f"- **Overall Status:** **`{summary['overall_status']}`**",
         f"- **Training Readiness:** **`{tr['status']}`**",
         f"- **Runtime (s):** `{summary['runtime_seconds']:.3f}`",
@@ -2157,6 +2205,18 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     lines.append(f"| Cohort Reconciliation (`B6`) | `{checks['reconciliation']['status']}` | union={checks['reconciliation'].get('union_count', '-')} |")
     lines.append(f"| Missing-Modality Audit (`B7`) | `{checks['missing_modality_code']['status']}` | static findings={len(checks['missing_modality_code']['findings'])} |")
     lines.append(f"| Duplicate Content (`B8`) | `{checks['duplicates']['status']}` | matches={len(checks['duplicates'].get('suspicious_matches', []))} |")
+    archive = summary.get("archive_inventory")
+    if archive is not None:
+        lines.extend([
+            "", "## Full archive inventory (not full archive certification)", "",
+            f"- Raw: {archive['raw_total']}, complete: {archive['raw_complete']}, nested: {archive['nested_raw_cases']}; status: {archive['raw_inventory_status']}.",
+            f"- Processed: {archive['processed_total']}, quick-invalid: {archive['processed_quick_invalid']}; quick status: {archive['processed_quick_status']}.",
+            f"- Excluded raw IDs: {len(archive['excluded_raw_ids'])}; excluded processed IDs: {len(archive['excluded_processed_ids'])}.",
+            f"- Excluded findings: {archive['excluded_issue_counts']}. See excluded_issues.csv.",
+            f"- Nested raw case set exactly equals raw IDs outside frozen manifest: {archive['nested_matches_manifest_complement']}.",
+            "- Excluded cases are NOT approved for training, validation, or testing. No identity mapping is inferred.",
+            "- Archive inventory issues remain open even if the historical scope passes. Raw-to-processed numerical consistency and preprocessing leakage remain separate gates.",
+        ])
     lines.extend(
         [
             "",
@@ -2187,8 +2247,8 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             "",
             "## 989 vs. 1,251 Case Discrepancy",
             "",
-            f"- **Status:** `{checks['reconciliation'].get('discrepancy_989_vs_1251', {}).get('status', STATUS_NOT_VERIFIED)}`",
-            f"- **Note:** {checks['reconciliation'].get('discrepancy_989_vs_1251', {}).get('note', 'Not evaluated.')}",
+            f"- **Status:** `{(archive['cohort_discrepancy'] if archive else checks['reconciliation'].get('discrepancy_989_vs_1251', {})).get('status', STATUS_NOT_VERIFIED)}`",
+            f"- **Note:** {(archive['cohort_discrepancy'] if archive else checks['reconciliation'].get('discrepancy_989_vs_1251', {})).get('note', 'Not evaluated.')}",
             "",
             "## Issue Counts by Severity",
             "",
@@ -2206,6 +2266,30 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def scope_raw_inventory(raw: dict[str, Any], ids: set[str], issues: list[dict[str, Any]]) -> dict[str, Any]:
+    """Create an explicit manifest-only view, without changing the global inventory."""
+    if "all_raw_ids" not in raw:
+        return dict(raw)
+    result = dict(raw)
+    result["all_raw_ids"] = sorted(set(raw["all_raw_ids"]) & ids)
+    result["inventory_rows"] = [r for r in raw["inventory_rows"] if r["case_id"] in ids]
+    result["complete_cases_map"] = {k: v for k, v in raw["complete_cases_map"].items() if k in ids}
+    for key in ("incomplete_raw_cases", "duplicate_mod_cases", "filename_mismatch_cases", "nested_modality_case_ids"):
+        result[key] = sorted(set(raw.get(key, [])) & ids)
+    result["total_raw_cases"] = len(result["all_raw_ids"])
+    result["complete_raw_cases"] = len(result["complete_cases_map"])
+    severities = {i["severity"] for i in issues}
+    result["status"] = STATUS_FAIL if STATUS_FAIL in severities else (
+        STATUS_WARNING if STATUS_WARNING in severities else STATUS_PASS)
+    missing = sorted(ids - set(result["complete_cases_map"]))
+    for cid in missing:
+        issues.append(dict(category="raw_inventory", case_id=cid, severity=STATUS_FAIL,
+                           check="scope_missing_complete_raw", detail="Manifest case is absent or not identity-verified."))
+    if missing:
+        result["status"] = STATUS_FAIL
+    return result
+
+
 def run_audit(args: argparse.Namespace) -> int:
     """Executes all configured dataset audit phases and writes reports."""
     t0 = time.time()
@@ -2213,7 +2297,6 @@ def run_audit(args: argparse.Namespace) -> int:
     repo_root = Path(__file__).resolve().parent.parent
 
     out_dir = Path(args.output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     raw_dir = Path(args.raw_dir) if args.raw_dir else None
     proc_dir = Path(args.processed_dir) if args.processed_dir else None
@@ -2223,6 +2306,29 @@ def run_audit(args: argparse.Namespace) -> int:
         if splits_explicitly_supplied
         else (proc_dir / "splits.json" if proc_dir and (proc_dir / "splits.json").exists() else None)
     )
+
+    expected_counts = dict(total=args.expected_total, train=args.expected_train,
+                           val=args.expected_val, test=args.expected_test)
+    scope_ids = None
+    if args.scope == "manifest":
+        if (args.mode == "manifest" or raw_dir is None or proc_dir is None or
+                not splits_explicitly_supplied or not args.expected_splits_sha256):
+            raise ValueError("Manifest scope requires quick/full mode, raw/processed paths, explicit splits and --expected-splits-sha256.")
+        if sha256_file(splits_path).lower() != args.expected_splits_sha256.lower():
+            raise ValueError("Frozen split SHA-256 mismatch; refusing manifest-scoped audit.")
+        preflight = audit_splits(splits_path, True, None, None, args.seed, expected_counts, [], logger)
+        if preflight["status"] == STATUS_FAIL or not preflight.get("all_manifest_ids"):
+            raise ValueError("Invalid split manifest; refusing to select a cohort.")
+        if preflight["counts"] != {k: expected_counts[k] for k in ("train", "val", "test")} or preflight["total"] != expected_counts["total"]:
+            raise ValueError("Frozen manifest counts differ from declared counts.")
+        scope_ids = set(preflight["all_manifest_ids"])
+
+    # Prevent writing audit files inside input data directories.
+    out_resolved = out_dir.resolve()
+    for source in (raw_dir, proc_dir):
+        if source is not None and (out_resolved == source.resolve() or source.resolve() in out_resolved.parents):
+            raise ValueError("Output directory must be outside raw and processed datasets.")
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     patch_size = tuple(int(x) for x in args.patch_size)
     norm_thresholds = {
@@ -2238,7 +2344,33 @@ def run_audit(args: argparse.Namespace) -> int:
     geometry_issues: list[dict[str, Any]] = []
     label_issues: list[dict[str, Any]] = []
 
-    raw_res = audit_raw_inventory(raw_dir, data_issues, logger) if args.mode != "manifest" else {"status": STATUS_SKIPPED, "reason": "mode=manifest"}
+    global_raw_issues: list[dict[str, Any]] = []
+    global_proc_issues: list[dict[str, Any]] = []
+    excluded_issues: list[dict[str, Any]] = []
+    global_raw = None
+    global_proc = None
+    if scope_ids is not None:
+        global_raw = audit_raw_inventory(raw_dir, global_raw_issues, logger)
+        # Retain the entire raw inventory and all raw findings, including excluded cases.
+        outside_raw = set(global_raw.get("all_raw_ids", [])) - scope_ids
+        excluded_issues.extend(i for i in global_raw_issues if i["case_id"] in outside_raw)
+        data_issues.extend(i for i in global_raw_issues if i["case_id"] not in outside_raw)
+        raw_res = scope_raw_inventory(global_raw, scope_ids, data_issues)
+        # Quick inventory checks for ALL processed archives, not only selected cases.
+        global_proc = audit_processed_npz(proc_dir, "quick", None, patch_size, norm_thresholds,
+                                         False, False, [], global_proc_issues, logger)
+        outside_proc = set(global_proc.get("all_processed_ids", [])) - scope_ids
+        excluded_issues.extend(i for i in global_proc_issues if i["case_id"] in outside_proc)
+        # Global I/O errors (not assigned to an excluded ID) must never be hidden.
+        data_issues.extend(i for i in global_proc_issues if i["case_id"] not in outside_proc
+                           and i["case_id"] not in scope_ids)
+        if outside_raw or outside_proc:
+            data_issues.append(dict(category="audit_scope", case_id="-", severity=STATUS_WARNING,
+                                    check="manifest_scope_exclusions",
+                                    detail=f"Only frozen manifest cohort is eligible; excluded raw={len(outside_raw)}, processed={len(outside_proc)}. See archive inventory and excluded_issues.csv."))
+    else:
+        raw_res = audit_raw_inventory(raw_dir, data_issues, logger) if args.mode != "manifest" else {"status": STATUS_SKIPPED, "reason": "mode=manifest"}
+
     raw_nifti_res = audit_raw_nifti_content_and_geometry(
         complete_cases=raw_res.get("complete_cases_map", {}),
         mode=args.mode,
@@ -2264,6 +2396,7 @@ def run_audit(args: argparse.Namespace) -> int:
         label_issues=label_issues,
         data_issues=data_issues,
         logger=logger,
+        include_ids=scope_ids,
     )
 
     proc_id_set = set(proc_res["all_processed_ids"]) if "all_processed_ids" in proc_res else None
@@ -2285,6 +2418,10 @@ def run_audit(args: argparse.Namespace) -> int:
         logger=logger,
     )
 
+    if scope_ids is not None and (split_res.get("sha256", "").lower() != args.expected_splits_sha256.lower()
+                                  or set(split_res.get("all_manifest_ids", [])) != scope_ids):
+        data_issues.append(dict(category="audit_scope", case_id="-", severity=STATUS_FAIL,
+                                check="scope_manifest_changed", detail="Frozen manifest changed during audit."))
     recon_res = reconcile_cohort(
         raw_res=raw_res,
         proc_res=proc_res,
@@ -2305,6 +2442,27 @@ def run_audit(args: argparse.Namespace) -> int:
     )
 
     mm_code_res = build_missing_modality_code_audit()
+    archive = None
+    if scope_ids is not None:
+        archive_recon = reconcile_cohort(global_raw, global_proc, split_res, args.expected_total, [], logger)
+        archive = {
+            "scope": "full archive inventory only; excluded cases NOT certified",
+            "raw_inventory_status": global_raw["status"],
+            "raw_total": global_raw.get("total_raw_cases", 0),
+            "raw_complete": global_raw.get("complete_raw_cases", 0),
+            "nested_raw_cases": len(global_raw.get("nested_modality_case_ids", [])),
+            "processed_quick_status": global_proc["status"],
+            "processed_total": global_proc.get("total_discovered", 0),
+            "processed_quick_invalid": global_proc.get("invalid_processed", 0),
+            "excluded_raw_ids": sorted(outside_raw),
+            "excluded_processed_ids": sorted(outside_proc),
+            "excluded_issue_counts": {st: sum(i["severity"] == st for i in excluded_issues)
+                                       for st in (STATUS_FAIL, STATUS_WARNING)},
+            "cohort_discrepancy": archive_recon["discrepancy_989_vs_1251"],
+            "nested_matches_manifest_complement": bool(global_raw.get("all_raw_ids")) and
+                set(global_raw.get("nested_modality_case_ids", [])) == outside_raw and
+                scope_ids <= set(global_raw["all_raw_ids"]),
+        }
 
     all_issues = data_issues + geometry_issues + label_issues
     fail_count = sum(1 for i in all_issues if i.get("severity") == STATUS_FAIL)
@@ -2360,6 +2518,8 @@ def run_audit(args: argparse.Namespace) -> int:
         },
         "config": {
             "mode": args.mode,
+            "scope": args.scope,
+            "expected_splits_sha256": args.expected_splits_sha256,
             "seed": args.seed,
             "patch_size": list(patch_size),
             "norm_thresholds": norm_thresholds,
@@ -2384,6 +2544,7 @@ def run_audit(args: argparse.Namespace) -> int:
             "output_dir": str(out_dir),
         },
         "issue_counts": {"FAIL": fail_count, "WARNING": warn_count},
+        "archive_inventory": archive,
         "checks": {
             "splits": split_summary,
             "raw_inventory": raw_summary,
@@ -2399,11 +2560,17 @@ def run_audit(args: argparse.Namespace) -> int:
     (out_dir / "split_integrity.json").write_text(json.dumps(split_summary, indent=2) + "\n", encoding="utf-8")
     (out_dir / "audit_report.md").write_text(render_markdown_report(summary), encoding="utf-8")
 
-    write_csv(
-        out_dir / "raw_inventory.csv",
-        ["case_id", "subject_prefix", "has_t1", "has_t1c", "has_t2", "has_flair", "has_seg", "is_complete", "duplicate_keys", "filename_mismatch_count", "unrecognized_count", "empty_file_count", "dir_count", "case_dir"],
-        raw_res.get("inventory_rows", []),
-    )
+    raw_fields = ["case_id", "subject_prefix", "has_t1", "has_t1c", "has_t2", "has_flair", "has_seg", "is_complete", "duplicate_keys", "filename_mismatch_count", "unrecognized_count", "empty_file_count", "dir_count", "case_dir", "nested_modality_dir_count"]
+    write_csv(out_dir / "raw_inventory.csv", raw_fields, raw_res.get("inventory_rows", []))
+    if archive is not None:
+        write_csv(out_dir / "raw_inventory_all.csv", raw_fields, global_raw.get("inventory_rows", []))
+        write_csv(out_dir / "processed_inventory_all_quick.csv",
+                  ["case_id", "file_name", "size_bytes", "inspected", "image_shape", "label_shape", "image_dtype", "label_dtype", "valid"],
+                  global_proc.get("inventory_rows", []))
+        write_csv(out_dir / "excluded_issues.csv", ["category", "case_id", "severity", "check", "detail"], excluded_issues)
+        write_csv(out_dir / "cohort_reconciliation_all.csv",
+                  ["case_id", "subject_prefix", "subject_session_count", "raw_present", "raw_complete", "processed_present", "processed_valid", "manifest_split", "reconciliation_status", "notes"],
+                  archive_recon.get("rows", []))
     write_csv(
         out_dir / "processed_inventory.csv",
         [
@@ -2451,6 +2618,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--splits", type=str, default=None, help="Path to splits.json (auto-detected in processed-dir if omitted)")
     parser.add_argument("--output-dir", type=str, default="dataset_audit", help="Directory to write audit reports")
     parser.add_argument("--mode", choices=["manifest", "quick", "full"], default="full", help="Audit depth mode")
+    parser.add_argument("--scope", choices=["all", "manifest"], default="all",
+                        help="Default audits every discovered case; manifest scope verifies the frozen manifest cohort and reports excluded archive findings separately.")
+    parser.add_argument("--expected-splits-sha256", help="Required frozen split SHA-256 with --scope manifest")
     parser.add_argument("--seed", type=int, default=42, help="Expected split RNG seed")
     parser.add_argument("--patch-size", type=int, nargs=3, default=[96, 96, 96], help="Required minimum spatial patch dimensions (D H W)")
     parser.add_argument("--require-nibabel", action="store_true", help="Fail if production nibabel NIfTI backend is unavailable")

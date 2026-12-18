@@ -421,6 +421,8 @@ class TestDatasetAuditor(unittest.TestCase):
         raw = self.tmp / "raw"
         proc = self.tmp / "proc"
         make_valid_raw_case(raw, "BraTS-GLI-00001-000", seed=10)
+        make_valid_raw_case(raw, "BraTS-GLI-00002-000", seed=20)
+        make_valid_raw_case(raw, "BraTS-GLI-00003-000", seed=30)
         p1 = make_valid_npz(proc, "BraTS-GLI-00001-000", seed=10)
         p2 = proc / "BraTS-GLI-00002-000.npz"
         shutil.copy2(p1, p2)  # Identical NPZ across splits to test B8
@@ -642,6 +644,121 @@ class TestDatasetAuditor(unittest.TestCase):
         )
         self.assertEqual(tr_ok["status"], "READY")
         self.assertFalse(tr_ok["requires_manual_review"])
+
+
+    def _make_scoped_fixture(self):
+        raw, proc = self.tmp / "raw", self.tmp / "proc"
+        cids = [f"BraTS-GLI-{i:05d}-000" for i in range(1, 4)]
+        for i, cid in enumerate(cids):
+            make_valid_raw_case(raw, cid, seed=i)
+            make_valid_npz(proc, cid, seed=i)
+        excluded = "BraTS-GLI-00004-000"
+        case = make_valid_raw_case(raw, excluded, seed=4)
+        suffixes = {"t1n": "t1", "t1c": "t1ce", "t2w": "t2", "t2f": "flair"}
+        for key, alias in suffixes.items():
+            src = case / f"{excluded}-{key}.nii.gz"
+            tmp_file = case / f"temp-{key}.nii.gz"
+            src.rename(tmp_file)
+            src.mkdir()
+            tmp_file.rename(src / f"00000057_brain_{alias}.nii.gz")
+        (proc / f"{excluded}.npz").write_bytes(b"not a valid NPZ")
+        sp = proc / "splits.json"
+        sp.write_text(json.dumps({"train": [cids[0]], "val": [cids[1]], "test": [cids[2]]}), encoding="utf-8")
+        flags = ["--expected-total", "3", "--expected-train", "1", "--expected-val", "1", "--expected-test", "1",
+                 "--scope", "manifest", "--expected-splits-sha256", ad.sha256_file(sp)]
+        return raw, proc, sp, cids, excluded, flags
+
+    def test_36_nested_modality_dirs_not_phantom_patients(self):
+        raw, proc, sp, cids, excluded, flags = self._make_scoped_fixture()
+        rc, result = self._run_cli(raw, proc, sp, self.tmp / "all", mode="quick", extra=flags[:8])
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        r = result["checks"]["raw_inventory"]
+        self.assertEqual(r["total_raw_cases"], 4)
+        self.assertEqual(r["complete_raw_cases"], 3)
+        self.assertEqual(r["nested_modality_case_ids"], [excluded])
+        self.assertEqual(r["filename_mismatch_cases"], [excluded])
+        self.assertEqual(result["checks"]["processed_npz"]["invalid_processed"], 1)
+
+    def test_37_manifest_scope_preserves_excluded_failures_and_full_coverage(self):
+        raw, proc, sp, cids, excluded, flags = self._make_scoped_fixture()
+        out = self.tmp / "scoped"
+        paths = [p for p in list(raw.rglob("*")) + list(proc.rglob("*")) if p.is_file()]
+        before = {str(p): (ad.sha256_file(p),p.stat().st_mtime_ns) for p in paths}
+        rc, result = self._run_cli(raw, proc, sp, out, mode="full", extra=flags)
+        self.assertEqual(rc, ad.EXIT_OK)
+        self.assertEqual(result["config"]["scope"], "manifest")
+        self.assertEqual(result["checks"]["raw_nifti"]["cases_checked"], 3)
+        self.assertEqual(result["checks"]["processed_npz"]["cases_inspected"], 3)
+        self.assertEqual(result["checks"]["processed_npz"]["valid_processed"], 3)
+        self.assertEqual(result["archive_inventory"]["raw_total"], 4)
+        self.assertEqual(result["archive_inventory"]["raw_inventory_status"], ad.STATUS_FAIL)
+        self.assertEqual(result["archive_inventory"]["processed_quick_status"], ad.STATUS_FAIL)
+        self.assertEqual(result["archive_inventory"]["excluded_raw_ids"], [excluded])
+        self.assertEqual(result["archive_inventory"]["excluded_processed_ids"], [excluded])
+        self.assertEqual(result["archive_inventory"]["processed_quick_invalid"], 1)
+        self.assertTrue(result["archive_inventory"]["nested_matches_manifest_complement"])
+        with (out / "excluded_issues.csv").open(encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        self.assertTrue(any(r["case_id"] == excluded and r["check"] == "npz_load_integrity" for r in rows))
+        self.assertTrue(any(r["case_id"] == excluded and r["check"] == "nested_modality_identity_unverified" for r in rows))
+        self.assertEqual({str(p): (ad.sha256_file(p),p.stat().st_mtime_ns) for p in paths}, before)
+        self.assertEqual(result["training_readiness"]["status"], "READY_WITH_WARNINGS" if ad.HAS_NIBABEL else "NOT_READY")
+        self.assertTrue(result["training_readiness"]["requires_manual_review"])
+
+    def test_38_manifest_scope_missing_raw_blocks_readiness(self):
+        raw, proc, sp, cids, excluded, flags = self._make_scoped_fixture()
+        shutil.rmtree(raw / cids[0])
+        rc, result = self._run_cli(raw, proc, sp, self.tmp / "scoped", mode="quick", extra=flags)
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(result["checks"]["reconciliation"]["manifest_missing_complete_raw"], [cids[0]])
+        self.assertEqual(result["training_readiness"]["status"], "NOT_READY")
+
+    def test_39_manifest_scope_missing_processed_blocks_readiness(self):
+        raw, proc, sp, cids, excluded, flags = self._make_scoped_fixture()
+        (proc / f"{cids[0]}.npz").unlink()
+        rc, result = self._run_cli(raw, proc, sp, self.tmp / "scoped", mode="quick", extra=flags)
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(result["checks"]["splits"]["missing_processed_files"], [cids[0]])
+
+    def test_40_manifest_scope_hash_mismatch_refuses_audit(self):
+        raw, proc, sp, cids, excluded, flags = self._make_scoped_fixture()
+        flags[-1] = "0" * 64
+        out = self.tmp / "scoped"
+        rc = ad.main(["--raw-dir", str(raw), "--processed-dir", str(proc), "--splits", str(sp),
+                      "--mode", "quick", "--output-dir", str(out)] + flags)
+        self.assertEqual(rc, ad.EXIT_ERROR)
+        self.assertFalse(out.exists())
+
+    def test_41_manifest_scope_included_nested_not_approved(self):
+        raw, proc, sp, cids, excluded, flags = self._make_scoped_fixture()
+        sp.write_text(json.dumps({"train": [excluded], "val": [cids[1]], "test": [cids[2]]}), encoding="utf-8")
+        flags[-1] = ad.sha256_file(sp)
+        rc, result = self._run_cli(raw, proc, sp, self.tmp / "scoped", mode="quick", extra=flags)
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(result["checks"]["raw_inventory"]["status"], ad.STATUS_FAIL)
+        self.assertEqual(result["checks"]["processed_npz"]["invalid_processed"], 1)
+
+    def test_42_manifest_scope_sampled_not_ready(self):
+        raw, proc, sp, cids, excluded, flags = self._make_scoped_fixture()
+        rc, result = self._run_cli(raw, proc, sp, self.tmp / "scoped", mode="full", extra=flags + ["--max-cases", "1"])
+        self.assertEqual(rc, ad.EXIT_OK)
+        self.assertTrue(result["checks"]["processed_npz"]["is_sampled"])
+        self.assertEqual(result["training_readiness"]["status"], "NOT_READY")
+
+    def test_43_manifest_scope_excluded_raw_and_global_path_errors_distinct(self):
+        raw, proc, sp, cids, excluded, flags = self._make_scoped_fixture()
+        rc, result = self._run_cli(self.tmp / "missing", proc, sp, self.tmp / "scoped", mode="quick", extra=flags)
+        self.assertEqual(rc, ad.EXIT_AUDIT_FAIL)
+        self.assertEqual(result["checks"]["raw_inventory"]["status"], ad.STATUS_FAIL)
+        self.assertEqual(result["training_readiness"]["status"], "NOT_READY")
+
+    def test_44_audit_refuses_output_under_dataset(self):
+        raw, proc, sp, cids, excluded, flags = self._make_scoped_fixture()
+        out = proc / "reports"
+        rc = ad.main(["--raw-dir", str(raw), "--processed-dir", str(proc), "--splits", str(sp),
+                      "--mode", "quick", "--output-dir", str(out)] + flags)
+        self.assertEqual(rc, ad.EXIT_ERROR)
+        self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

@@ -1,5 +1,64 @@
 # Lab Session 01 — Windows Workstation Audit & Verification Protocol
 
+
+## DA-09 field finding (19 December 2026)
+
+Lab inspection at `bd0b16e3` found 1,251 canonical raw directories, including 262
+with nested modality-named directories. The frozen manifest's 989 case IDs
+exactly match all 989 non-nested raw directories. Of 1,183 NPZ files, 194
+are outside the frozen manifest; 68 other raw cases have no NPZ. One excluded
+NPZ failed CRC validation and lacked the label member. The prior discovery
+logic incorrectly counted the 1,048 modality directories as patients.
+
+The corrected default `--scope all` still flags unresolved nested identities
+and invalid processed archives as failures. Do not rename, move, delete, or
+infer a raw-to-patient identity mapping for those cases. Do not regenerate
+splits or run the historical preprocessing script against the existing data.
+
+For historical-cohort verification, use the isolated research worktree
+`C:\USER2\research\brats-mamba3d-v1.1` and the original trusted Python interpreter:
+
+```powershell
+cd "C:\USER2\research\brats-mamba3d-v1.1"
+$python = "C:\USER2\research\brats-mamba3d\gpu_env\Scripts\python.exe"
+$ProcDir = "C:\USER2\datasets\BraTS2023_proc"
+$RawDir = "D:\USER2\backups\BraTS2023_raw"
+$FrozenHash = "17c16442d50be7c646100e8419484c0368d0ba9cd9dc7a7e78f615960b4fe8a6"
+& $python -m unittest discover -s tests -p "test_dataset_audit.py" -v
+& $python scripts\audit_dataset.py `
+  --raw-dir "$RawDir" `
+  --processed-dir "$ProcDir" `
+  --splits "$ProcDir\splits.json" `
+  --output-dir "reports\lab_session_01\audit_da09_historical_quick" `
+  --scope manifest `
+  --expected-splits-sha256 "$FrozenHash" `
+  --patch-size 96 96 96 `
+  --require-nibabel `
+  --mode quick
+```
+
+Inspect the result before launching the analogous command with
+`--mode full` and a new output directory
+`reports\lab_session_01\audit_da09_historical_full`. Do not use
+`--max-cases` for the final full audit. Scope requires the explicit manifest,
+matching SHA-256 and declared counts; all selected cases must have complete
+identity-verified raw files and processed files. Default expected counts are
+989 / 692 / 98 / 199. The scope reports are **not** a full archive
+certification: `raw_inventory_all.csv`, `processed_inventory_all_quick.csv`,
+`cohort_reconciliation_all.csv` and `excluded_issues.csv` retain the broader
+inventory and findings. The `processed_inventory_all_quick.csv` checks
+headers/schema only; it does not certify every excluded voxel or CRC.
+
+A scoped `READY_WITH_WARNINGS` is only structural/content audit readiness,
+not authorization to train. Review every in-scope warning, duplicate
+content checks, raw-to-processed numerical consistency, preprocessing
+availability dependency, checkpoint provenance and numerical/model safety
+gates separately. Keep patient-level inventories local unless approved for
+sharing; commit source/tests/docs, not raw/processed data or environment files.
+
+The original generic all-archive commands below are retained for provenance.
+Use the DA-09 scoped commands above for the frozen historical cohort.
+
 > [!IMPORTANT]
 > **Gate Policy:** Do **NOT** launch full model training during Lab Session 01 until:
 > 1. Dataset & `splits.json` integrity audit passes (zero split overlap, valid NPZ/NIfTI integrity, `989` vs `1,251` cohort accounted for),
