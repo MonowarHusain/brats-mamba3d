@@ -1,0 +1,111 @@
+{
+  "patients_per_subset": 98,
+  "bootstrap_samples": 10000,
+  "seed": 42,
+  "method": "Paired patient-level percentile bootstrap",
+  "interpretation": "Exploratory within-checkpoint intervention; unadjusted intervals",
+  "results": {
+    "FLAIR_only": {
+      "WT": {
+        "difference_pp": 1.7899049513036083,
+        "ci95_lower": 1.5377942343795559,
+        "ci95_upper": 2.0573183183570527,
+        "improved": 93,
+        "worsened": 5,
+        "tied": 0
+      },
+      "TC": {
+        "difference_pp": 0.6109506506461921,
+        "ci95_lower": 0.27555668135644945,
+        "ci95_upper": 0.9649269810369812,
+        "improved": 67,
+        "worsened": 31,
+        "tied": 0
+      },
+      "ET": {
+        "difference_pp": 0.1376558473445088,
+        "ci95_lower": -0.14787872363049262,
+        "ci95_upper": 0.4326135348434658,
+        "improved": 54,
+        "worsened": 43,
+        "tied": 1
+      },
+      "Mean": {
+        "difference_pp": 0.846170483098103,
+        "ci95_lower": 0.6121592858014722,
+        "ci95_upper": 1.0893880948519823,
+        "improved": 78,
+        "worsened": 20,
+        "tied": 0
+      }
+    },
+    "Full": {
+      "WT": {
+        "difference_pp": 2.722897191962409,
+        "ci95_lower": 2.27680449366569,
+        "ci95_upper": 3.192341833532338,
+        "improved": 91,
+        "worsened": 7,
+        "tied": 0
+      },
+      "TC": {
+        "difference_pp": 3.3021176571335404,
+        "ci95_lower": 2.543437518074095,
+        "ci95_upper": 4.06154068969355,
+        "improved": 82,
+        "worsened": 16,
+        "tied": 0
+      },
+      "ET": {
+        "difference_pp": 3.7695639014254465,
+        "ci95_lower": 3.0935920050913674,
+        "ci95_upper": 4.451851896323662,
+        "improved": 89,
+        "worsened": 8,
+        "tied": 1
+      },
+      "Mean": {
+        "difference_pp": 3.2648595835071323,
+        "ci95_lower": 2.7539577848330805,
+        "ci95_upper": 3.7966385907836813,
+        "improved": 90,
+        "worsened": 8,
+        "tied": 0
+      }
+    },
+    "Without_T1ce": {
+      "WT": {
+        "difference_pp": 2.97466776037856,
+        "ci95_lower": 2.61251310292301,
+        "ci95_upper": 3.333679599446254,
+        "improved": 98,
+        "worsened": 0,
+        "tied": 0
+      },
+      "TC": {
+        "difference_pp": 1.2764337153919043,
+        "ci95_lower": 0.7717339197802936,
+        "ci95_upper": 1.756969084477216,
+        "improved": 70,
+        "worsened": 28,
+        "tied": 0
+      },
+      "ET": {
+        "difference_pp": -0.23708180359907374,
+        "ci95_lower": -0.756995963220763,
+        "ci95_upper": 0.2522404583548971,
+        "improved": 51,
+        "worsened": 46,
+        "tied": 1
+      },
+      "Mean": {
+        "difference_pp": 1.3380065573904631,
+        "ci95_lower": 0.977966216504882,
+        "ci95_upper": 1.6871886519337667,
+        "improved": 83,
+        "worsened": 15,
+        "tied": 0
+      }
+    }
+  }
+}

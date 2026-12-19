@@ -1,0 +1,59 @@
+{
+  "checkpoint_epoch": 12,
+  "patients": 98,
+  "expected_patients": 98,
+  "complete": true,
+  "summary": {
+    "Full": {
+      "WT": {
+        "conditioned_pct": 75.03509243903915,
+        "bypassed_pct": 72.31219524707674,
+        "difference_pp": 2.7228971919624034
+      },
+      "TC": {
+        "conditioned_pct": 67.33334422039603,
+        "bypassed_pct": 64.03122656326249,
+        "difference_pp": 3.302117657133541
+      },
+      "ET": {
+        "conditioned_pct": 64.59882685360256,
+        "bypassed_pct": 60.82926295217712,
+        "difference_pp": 3.7695639014254434
+      }
+    },
+    "Without_T1ce": {
+      "WT": {
+        "conditioned_pct": 70.72662908864517,
+        "bypassed_pct": 67.7519613282666,
+        "difference_pp": 2.9746677603785576
+      },
+      "TC": {
+        "conditioned_pct": 51.04632954125654,
+        "bypassed_pct": 49.76989582586464,
+        "difference_pp": 1.2764337153919003
+      },
+      "ET": {
+        "conditioned_pct": 35.42275857933873,
+        "bypassed_pct": 35.6598403829378,
+        "difference_pp": -0.23708180359907072
+      }
+    },
+    "FLAIR_only": {
+      "WT": {
+        "conditioned_pct": 66.38288424452257,
+        "bypassed_pct": 64.59297929321896,
+        "difference_pp": 1.7899049513036114
+      },
+      "TC": {
+        "conditioned_pct": 44.40373571990359,
+        "bypassed_pct": 43.7927850692574,
+        "difference_pp": 0.6109506506461915
+      },
+      "ET": {
+        "conditioned_pct": 31.808308653061495,
+        "bypassed_pct": 31.67065280571699,
+        "difference_pp": 0.1376558473445033
+      }
+    }
+  }
+}
