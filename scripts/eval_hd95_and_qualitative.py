@@ -13,6 +13,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from data.dataset import BraTS23MissingModalityDataset, mask_to_name
+from checkpoint_protocol import evaluation_mode
 from models.mc_mamba3d import MCMamba3D
 from losses.topology_loss import label_to_regions
 from train import compute_brats_dice
@@ -81,7 +82,7 @@ def regions_to_vis_mask(reg: np.ndarray) -> np.ndarray:
 
 
 @torch.no_grad()
-def run_eval(model, val_loader, device, out_dir, ckpt_epoch, mask_chunk=3):
+def run_eval(model, val_loader, device, out_dir, ckpt_epoch, mask_chunk=3, *, no_mod_cond=False):
     model.eval()
     os.makedirs(out_dir, exist_ok=True)
     num_m = len(CLINICAL_MASKS)
@@ -133,9 +134,9 @@ def run_eval(model, val_loader, device, out_dir, ckpt_epoch, mask_chunk=3):
             for z0 in z_starts:
                 for y0 in y_starts:
                     for x0 in x_starts:
-                        patch = img_crop[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw] * v_chunk[:, :, None, None, None]
+                        patch = img_crop[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw].expand(B_m, -1, -1, -1, -1)
                         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                            logits, et_logit = model(patch, v_chunk)
+                            logits, et_logit = model(patch, v_chunk, no_mod_cond=no_mod_cond)
                             probs = torch.sigmoid(logits)
                             et_p = torch.sigmoid(et_logit).view(B_m)
                         prob_sum[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw] += probs.float()
@@ -232,9 +233,11 @@ def main():
 
     model = MCMamba3D(in_channels=4, base_ch=24, d_state=8).to(device)
     ckpt = torch.load(args.ckpt, map_location=device, weights_only=False)
+    no_mod_cond = evaluation_mode(ckpt)
     model.load_state_dict(ckpt["model"])
     t0 = time.time()
-    run_eval(model, val_loader, device, args.out_dir, ckpt.get("epoch", 33))
+    run_eval(model, val_loader, device, args.out_dir, ckpt.get("epoch", 33),
+             no_mod_cond=no_mod_cond)
     print(f"Completed HD95 + qualitative extraction in {time.time() - t0:.1f}s")
 
 

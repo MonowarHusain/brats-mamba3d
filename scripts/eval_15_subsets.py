@@ -11,6 +11,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from data.dataset import BraTS23MissingModalityDataset, mask_to_name
+from checkpoint_protocol import evaluation_mode
 from models.mc_mamba3d import MCMamba3D
 from losses.topology_loss import label_to_regions
 from train import compute_brats_dice
@@ -115,7 +116,7 @@ def save_outputs(rows, out_dir, ckpt_epoch, print_table=True):
 
 
 @torch.no_grad()
-def evaluate_all_15_fast(model, val_loader, device, out_dir, ckpt_epoch, overlap=0.0, mask_chunk=5):
+def evaluate_all_15_fast(model, val_loader, device, out_dir, ckpt_epoch, overlap=0.0, mask_chunk=5, *, no_mod_cond=False):
     model.eval()
     all_v = torch.tensor(ALL_15_MASKS, dtype=torch.float32, device=device)
     wt_lists = [[] for _ in range(15)]
@@ -166,9 +167,9 @@ def evaluate_all_15_fast(model, val_loader, device, out_dir, ckpt_epoch, overlap
             for z0 in z_starts:
                 for y0 in y_starts:
                     for x0 in x_starts:
-                        patch = img_crop[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw] * v_chunk[:, :, None, None, None]
+                        patch = img_crop[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw].expand(B_m, -1, -1, -1, -1)
                         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                            logits, et_logit = model(patch, v_chunk)
+                            logits, et_logit = model(patch, v_chunk, no_mod_cond=no_mod_cond)
                             probs = torch.sigmoid(logits)
                             et_p = torch.sigmoid(et_logit).view(B_m)
                         prob_sum[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw] += probs.float()
@@ -212,12 +213,14 @@ def main():
 
     model = MCMamba3D(in_channels=4, base_ch=24, d_state=8).to(device)
     ckpt = torch.load(args.ckpt, map_location=device, weights_only=False)
+    no_mod_cond = evaluation_mode(ckpt)
     model.load_state_dict(ckpt["model"])
     ckpt_epoch = ckpt.get("epoch", -1)
     print(f"Loaded {args.ckpt} (Epoch {ckpt_epoch}, Combo Score: {ckpt.get('best_score', 0.0)*100:.2f}%)")
 
     t0 = time.time()
-    rows = evaluate_all_15_fast(model, val_loader, device, args.out_dir, ckpt_epoch, overlap=args.overlap)
+    rows = evaluate_all_15_fast(model, val_loader, device, args.out_dir, ckpt_epoch, overlap=args.overlap,
+                                no_mod_cond=no_mod_cond)
     save_outputs(rows, args.out_dir, ckpt_epoch, print_table=True)
     print(f"Completed 15-subset evaluation in {time.time() - t0:.1f}s")
 

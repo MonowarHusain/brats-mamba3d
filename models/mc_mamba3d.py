@@ -78,7 +78,14 @@ class MCMamba3D(nn.Module):
             nn.Conv3d(c1, 3, kernel_size=1),
         )
 
-    def forward(self, x: torch.Tensor, v: torch.Tensor):
+    def forward(self, x: torch.Tensor, v: torch.Tensor, *, no_mod_cond: bool = False):
+        if x.ndim != 5 or x.size(1) != 4 or v.shape != x.shape[:2]:
+            raise ValueError("Expected image [B, 4, D, H, W] and availability [B, 4]")
+        if not (((v == 0) | (v == 1)).all() & (v == 1).any(dim=1).all()):
+            raise ValueError("Availability must be binary with at least one modality per sample")
+        v = v.to(device=x.device)
+        x = x.masked_fill((v == 0)[:, :, None, None, None], 0.0)
+
         _, _, D, H, W = x.shape
         pad_d = (16 - D % 16) % 16
         pad_h = (16 - H % 16) % 16
@@ -86,22 +93,22 @@ class MCMamba3D(nn.Module):
         if pad_d or pad_h or pad_w:
             x = F.pad(x, (0, pad_w, 0, pad_h, 0, pad_d))
 
-        mod0 = compute_modality_context(x, v)
+        mod0 = None if no_mod_cond else compute_modality_context(x, v)
 
         e1 = self.stem(x)
-        mod1 = F.avg_pool3d(mod0, kernel_size=2, stride=2)
+        mod1 = None if mod0 is None else F.avg_pool3d(mod0, kernel_size=2, stride=2)
         e1 = self.enc1(e1, mod1)
 
         e2 = self.down2(e1)
-        mod2 = F.avg_pool3d(mod1, kernel_size=2, stride=2)
+        mod2 = None if mod1 is None else F.avg_pool3d(mod1, kernel_size=2, stride=2)
         e2 = self.enc2(e2, mod2)
 
         e3 = self.down3(e2)
-        mod3 = F.avg_pool3d(mod2, kernel_size=2, stride=2)
+        mod3 = None if mod2 is None else F.avg_pool3d(mod2, kernel_size=2, stride=2)
         e3 = self.enc3(e3, mod3)
 
         b = self.down4(e3)
-        mod4 = F.avg_pool3d(mod3, kernel_size=2, stride=2)
+        mod4 = None if mod3 is None else F.avg_pool3d(mod3, kernel_size=2, stride=2)
         b = self.bottleneck(b, mod4)
 
         et_presence_logit = self.et_head(b)

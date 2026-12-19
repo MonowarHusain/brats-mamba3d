@@ -11,6 +11,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from data.dataset import BraTS23MissingModalityDataset, mask_to_name
+from checkpoint_protocol import evaluation_mode
 from models.mc_mamba3d import MCMamba3D
 
 ALL_15_MASKS = [
@@ -29,6 +30,7 @@ def run_alignment(ckpt_path: str, proc_dir: str, out_dir: str, max_vols: int = 2
 
     model = MCMamba3D(in_channels=4, base_ch=24, d_state=8).to(device).eval()
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    no_mod_cond = evaluation_mode(ckpt)
     model.load_state_dict(ckpt["model"])
 
     # Hook all Mamba / S6 blocks (fallback to top-level submodules)
@@ -64,10 +66,10 @@ def run_alignment(ckpt_path: str, proc_dir: str, out_dir: str, max_vols: int = 2
         cz, cy, cx = D // 2, H // 2, W // 2
         crop = img[:, :, cz - 48 : cz + 48, cy - 48 : cy + 48, cx - 48 : cx + 48]
 
-        patches = crop.expand(15, -1, -1, -1, -1) * all_v[:, :, None, None, None]
+        patches = crop.expand(15, -1, -1, -1, -1)
         feats.clear()
         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-            _ = model(patches, all_v)
+            _ = model(patches, all_v, no_mod_cond=no_mod_cond)
 
         for n in layer_names:
             if n in feats and feats[n].shape[0] == 15:

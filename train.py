@@ -5,9 +5,8 @@ import time
 import argparse
 import torch
 from torch.utils.data import DataLoader
-from tqdm import tqdm
 
-from data.dataset import BraTS23MissingModalityDataset, mask_to_name
+from checkpoint_protocol import conditioning_metadata, validate_resume
 from models.mc_mamba3d import MCMamba3D
 from losses.topology_loss import AnatomyCoupledTopologyLoss, label_to_regions
 
@@ -42,14 +41,12 @@ def sliding_window_predict(
     if x_starts[-1] + pw < W:
         x_starts.append(W - pw)
 
-    cond_v = torch.ones_like(v) if no_mod_cond else v
-
     for z0 in z_starts:
         for y0 in y_starts:
             for x0 in x_starts:
                 patch = image[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw]
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                    logits, et_logit = model(patch, cond_v)
+                    logits, et_logit = model(patch, v, no_mod_cond=no_mod_cond)
                     probs = torch.sigmoid(logits)
                     et_p = torch.sigmoid(et_logit).item()
                 prob_sum[:, :, z0 : z0 + pd, y0 : y0 + ph, x0 : x0 + pw] += probs.float()
@@ -79,6 +76,8 @@ def compute_brats_dice(pred_bin: torch.Tensor, target_bin: torch.Tensor) -> list
 
 @torch.no_grad()
 def evaluate_subsets(model, val_loader, device, eval_masks, no_mod_cond: bool = False):
+    from data.dataset import mask_to_name
+
     model.eval()
     results = {}
     for mask in eval_masks:
@@ -87,7 +86,7 @@ def evaluate_subsets(model, val_loader, device, eval_masks, no_mod_cond: bool = 
         wt_list, tc_list, et_list = [], [], []
 
         for batch in val_loader:
-            img = batch["image"].to(device, non_blocking=True) * v[:, :, None, None, None]
+            img = batch["image"].to(device, non_blocking=True)
             lbl = batch["label"].to(device, non_blocking=True)
             targets = label_to_regions(lbl)
 
@@ -115,6 +114,9 @@ def evaluate_subsets(model, val_loader, device, eval_masks, no_mod_cond: bool = 
 
 
 def main():
+    from tqdm import tqdm
+    from data.dataset import BraTS23MissingModalityDataset
+
     parser = argparse.ArgumentParser(description="Train MCMamba3D on BraTS 2023 with missing modalities")
     parser.add_argument("--exp_name", type=str, default="mcmamba3d_base", help="Experiment name defining checkpoint and results directories")
     parser.add_argument("--proc_dir", type=str, default=r"C:\USER2\datasets\BraTS2023_proc")
@@ -127,7 +129,7 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--resume_best", action="store_true")
     parser.add_argument("--no_topo", action="store_true", help="Ablation: Disable anatomy-coupled topology loss (sets w_inc=0, w_grad=0, w_et_aux=0)")
-    parser.add_argument("--no_mod_cond", action="store_true", help="Ablation: Disable modality condition vector input (passes all-ones vector to model)")
+    parser.add_argument("--no_mod_cond", action="store_true", help="Ablation: Disable SSM context modulation while retaining physical availability")
     args = parser.parse_args()
 
     if args.save_dir is None:
@@ -165,23 +167,26 @@ def main():
         criterion = AnatomyCoupledTopologyLoss(w_inc=0.25, w_grad=0.15, w_et_aux=0.10)
 
     if args.no_mod_cond:
-        print("Ablation [--no_mod_cond]: Modality condition vector disabled (passing all-ones vector to model)")
+        print("Ablation [--no_mod_cond]: SSM context modulation disabled, physical availability retained")
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
 
     start_epoch = 1
     best_score = 0.0
+    metadata = conditioning_metadata(args.no_mod_cond)
     last_ckpt = os.path.join(args.save_dir, "last_model.pt")
     best_ckpt = os.path.join(args.save_dir, "best_model.pt")
 
     if args.resume_best and os.path.exists(best_ckpt):
         ckpt = torch.load(best_ckpt, map_location=device, weights_only=False)
+        validate_resume(ckpt, args.no_mod_cond)
         model.load_state_dict(ckpt["model"])
         start_epoch = ckpt["epoch"] + 1
         best_score = ckpt.get("best_score", 0.0)
         print(f"Resumed weights from best_model.pt at epoch {ckpt['epoch']} (Best Combo Score: {best_score*100:.2f}%)")
     elif args.resume and os.path.exists(last_ckpt):
         ckpt = torch.load(last_ckpt, map_location=device, weights_only=False)
+        validate_resume(ckpt, args.no_mod_cond)
         model.load_state_dict(ckpt["model"])
         if "optimizer" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer"])
@@ -225,10 +230,8 @@ def main():
             lbl = batch["label"].to(device, non_blocking=True)
             v = batch["v"].to(device, non_blocking=True)
 
-            cond_v = torch.ones_like(v) if args.no_mod_cond else v
-
             with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                seg_logits, et_logit = model(img, cond_v)
+                seg_logits, et_logit = model(img, v, no_mod_cond=args.no_mod_cond)
                 loss, _ = criterion(seg_logits.float(), et_logit.float(), lbl, img, v)
 
             if not torch.isfinite(loss):
@@ -258,7 +261,7 @@ def main():
         print(f"Epoch {epoch:03d}/{args.epochs:03d} | Train Loss: {avg_loss:.4f} | Time: {elapsed:.1f}s")
 
         torch.save(
-            {"epoch": epoch, "model": model.state_dict(), "optimizer": optimizer.state_dict(), "best_score": best_score},
+            {"epoch": epoch, **metadata, "model": model.state_dict(), "optimizer": optimizer.state_dict(), "best_score": best_score},
             last_ckpt,
         )
 
@@ -283,7 +286,7 @@ def main():
             if combo_score > best_score:
                 best_score = combo_score
                 torch.save(
-                    {"epoch": epoch, "model": model.state_dict(), "best_score": best_score, "val_res": val_res},
+                    {"epoch": epoch, **metadata, "model": model.state_dict(), "best_score": best_score, "val_res": val_res},
                     best_ckpt,
                 )
                 print(f"   -> Saved new best_model.pt (Combo Score: {best_score*100:.2f}%)")

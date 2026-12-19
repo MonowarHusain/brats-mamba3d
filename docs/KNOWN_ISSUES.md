@@ -3,6 +3,32 @@
 > [!NOTE]
 > All issues below were independently inspected against the current codebase during the Day 01 read-only audit. No code repairs were applied today.
 
+## M01 update — KI-01 and KI-02
+
+The Day 01 findings below describe the historical implementation through
+`2df2b61`. M01 enforces a binary, nonempty availability mask per sample.
+Both modes clear unavailable channels with `masked_fill` before the stem
+and full-resolution input skip. The conditioned model computes statistics
+using only available channels.
+
+With `--no_mod_cond`, training and sliding-window inference retain the actual
+availability mask and bypass context computation and every S6 modulation
+network. The delta offset is zero and the state-writing multiplier is
+`1 + tanh(0) = 1`. Input-dependent delta, B and C projections, the SSM
+recurrence, skip and output gate remain active. Modulation parameters
+remain in the state dict but receive no gradients in this mode.
+
+Use a fresh experiment name and train from scratch for a corrected ablation.
+Both resume paths require matching versioned conditioning metadata.
+Unversioned checkpoints trigger a warning during historical evaluation.
+See the [M01.1 checkpoint rules](REPRODUCIBILITY.md#m011-checkpoint-provenance).
+Historical all-ones runs still applied learned modulation and counted
+missing channels in the statistics. Label those results separately and
+exclude them from corrected unconditioned comparisons. Loading historical
+weights cannot retroactively correct their training.
+
+CPU regression command: `.venv/bin/python -B -m unittest discover -s tests -p test_model_masking.py -v`.
+
 ---
 
 ### KI-01 — Invalid / Incomplete `--no_mod_cond` Ablation

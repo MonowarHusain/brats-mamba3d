@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import math
 import torch
 import torch.nn as nn
@@ -11,11 +13,12 @@ def compute_modality_context(x: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     v_f = v.float()
     B, _, D, H, W = x_f.shape
     v_exp = v_f[:, :, None, None, None]
-    x_masked = x_f * v_exp
+    missing = v_exp == 0
+    x_masked = x_f.masked_fill(missing, 0.0)
     avail_count = v_f.sum(dim=1, keepdim=True)[:, :, None, None, None].clamp(min=1.0)
 
     mean_avail = x_masked.sum(dim=1, keepdim=True) / avail_count
-    var_avail = (((x_f - mean_avail) ** 2) * v_exp).sum(dim=1, keepdim=True) / avail_count
+    var_avail = (x_masked - mean_avail).masked_fill(missing, 0.0).square().sum(dim=1, keepdim=True) / avail_count
     var_avail = var_avail.clamp(max=100.0)
     v_spatial = v_exp.expand(B, 4, D, H, W)
     return torch.cat([var_avail, v_spatial], dim=1).to(orig_dtype)
@@ -149,13 +152,17 @@ class ModalityConditionedS6Block3D(nn.Module):
 
         return (y_fwd + y_bwd).view(s0, s1, s2, L, C).permute(*inv_perm).contiguous()
 
-    def forward(self, x: torch.Tensor, mod_ctx: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mod_ctx: torch.Tensor | None) -> torch.Tensor:
         residual = x
         h = self.norm(x)
         u, z = self.in_proj(h).chunk(2, dim=1)
         u = self.act(self.dw_conv(u))
 
-        d_mod, b_mod = self.mod_net(mod_ctx).chunk(2, dim=1)
+        if mod_ctx is None:
+            # Preserve dt_proj(u) and use a unit write gate (1 + tanh(0)).
+            d_mod = b_mod = torch.zeros_like(u)
+        else:
+            d_mod, b_mod = self.mod_net(mod_ctx).chunk(2, dim=1)
 
         y_d = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=2)
         y_h = self._scan_axis_bidirectional(u, d_mod, b_mod, axis=3)

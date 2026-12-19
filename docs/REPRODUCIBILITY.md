@@ -39,7 +39,7 @@ Default hardcoded Windows paths in current scripts:
   `python scripts/check_vram.py`
 - **Training (`train.py`):**
   `python train.py --exp_name <name> --proc_dir <path> --epochs 45 --accum_steps 4 --lr 2e-4 --val_every 5`
-  Flags: `--resume`, `--resume_best`, `--no_topo`, `--no_mod_cond` *(note: `--no_mod_cond` and `--no_topo` have confirmed confounding flaws documented in [KNOWN_ISSUES.md](KNOWN_ISSUES.md))*.
+  Flags: `--resume`, `--resume_best`, `--no_topo`, `--no_mod_cond` *(see [M01 and historical confounds](KNOWN_ISSUES.md) for corrected conditioning semantics and the remaining `--no_topo` issue)*.
 - **15-Subset Validation Evaluation (`scripts/eval_15_subsets.py`):**
   `python scripts/eval_15_subsets.py --proc_dir <path> --ckpt <path> --out_dir <path> --overlap 0.0`
 - **6-Subset HD95 + Qualitative Extraction (`scripts/eval_hd95_and_qualitative.py`):**
@@ -48,6 +48,21 @@ Default hardcoded Windows paths in current scripts:
   Hardcoded paths inside `__main__` (`ckpt_path`, `proc_dir`, `out_dir`) — no CLI `argparse`.
 - **Figure Generation (`scripts/plot_thesis_figures.py`):**
   `python scripts/plot_thesis_figures.py` *(uses hardcoded metric arrays for tier/convergence plots; see KI-17)*.
+
+### M01.1 checkpoint provenance
+
+Both `best_model.pt` and `last_model.pt` store `conditioning_protocol="m01-v1"`
+and a boolean `no_mod_cond`. For `--resume_best` or `--resume`, use the same
+`--no_mod_cond` setting as the original run. Missing metadata, a different
+version, or a mode mismatch stops resume before weights or optimizer state
+are restored. Start a fresh experiment for unversioned weights, including
+early M01 checkpoints with only the mode flag.
+
+All three standalone evaluators warn when the protocol field is absent.
+They honor a saved boolean mode or use conditioned inference if it is absent.
+Keep these results labeled as historical. This fallback cannot verify training
+semantics or reproduce the historical all-ones ablation. Evaluators reject
+unknown explicit versions and malformed versioned metadata.
 
 ---
 
